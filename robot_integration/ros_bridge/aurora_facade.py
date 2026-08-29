@@ -63,8 +63,9 @@ class LegRegistry:
     ★ 縱深防禦：路徑只從這裡來。agent 送來的任何字串都不參與解析。
     """
 
-    def __init__(self, path: Path) -> None:
-        data = json.loads(path.read_text(encoding="utf-8"))
+    def __init__(self, path) -> None:
+        # str 與 Path 都接受 —— bridge.py 用 os.path.join 組路徑
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
         self.mapping_status = data.get("mappingStatus", "unapproved")
         self.map_directory = Path(os.path.expanduser(data["mapDirectory"]))
         self.plan_directory = Path(os.path.expanduser(data["planDirectory"]))

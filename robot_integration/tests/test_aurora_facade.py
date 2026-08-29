@@ -148,6 +148,11 @@ class ShippedRegistry(unittest.TestCase):
     def test_mapping_is_still_unapproved(self):
         self.assertEqual(self.registry.mapping_status, "unapproved")
 
+    def test_registry_accepts_a_string_path(self):
+        """bridge.py 用 os.path.join 組路徑，傳進來的是 str 不是 Path。"""
+        registry = LegRegistry(str(REPO_ROOT / "legs.json"))
+        self.assertEqual(len(registry.legs), 8)
+
     def test_unknown_leg_is_refused(self):
         with self.assertRaises(AuroraError) as caught:
             self.registry.map_path("Z_Q")

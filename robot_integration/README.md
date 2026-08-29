@@ -12,12 +12,21 @@ source of truth，本目錄 **pin** 它的完整 commit SHA（見 [`PINNED_CONTR
 
 ## 現況
 
-**Phase 1 完成。車不會動 —— 目前唯一的 adapter 是 mock bridge。**
+**Phase 1 完成；Phase 2 程式碼完成，尚未在實機驗證。車還不會動。**
 
-- `PYTHON_AGENT_ADAPTER=aurora-ros` → 拒絕啟動（尚未實作）
-- `GATEWAY_DEPLOY_ENV=production` + mock → 拒絕啟動
-- pinned manifest 的 `capabilityEnabled=false` → 真實 leg 的 DISPATCH 一律
-  `PHYSICAL_CAPABILITY_DISABLED`
+**兩道獨立閘門，都要處理才可能讓真車動**：
+
+| 閘門 | 位置 | 擋住誰 |
+|---|---|---|
+| `capabilityEnabled=false` | pinned manifest | agent 的 DISPATCH → `PHYSICAL_CAPABILITY_DISABLED` |
+| wheels-off 確認 | `bridge.py` | bridge 層的 `start_leg` → `PHYSICAL_MAPPING_UNAPPROVED` |
+
+mapping 未簽核時要跑 wheels-off 測試，必須由**人**明確設定
+`GBM_UNAPPROVED_WHEELS_OFF=i-confirm-wheels-are-off`。
+這個值沒有預設、不從檔案讀、也不會被推斷。
+
+其他 fail-closed：`PYTHON_AGENT_ADAPTER=aurora-ros` 拒絕啟動（agent 端尚未接上
+實機 adapter）、`GATEWAY_DEPLOY_ENV=production` + mock 拒絕啟動。
 
 ## 為什麼是兩個 process
 
@@ -44,11 +53,15 @@ robot_integration/
 ├── agent/
 │   ├── agent.py                outbound agent（clock gate / restart / sequence）
 │   └── bridge_client.py        HardwareAdapter，對 mock 或實機 bridge 無知
+├── legs.json                   八段的 .stcm / plan 路徑與 SHA-256
 ├── ros_bridge/
 │   ├── protocol.py             socket 協定 + deadman watchdog + legId 白名單
 │   ├── server.py               socket 外殼（mock 與實機共用）
-│   └── mock_bridge.py          ★ 無 rospy、無硬體；production 拒絕啟動
-├── tests/                      41 個測試，全部不連車
+│   ├── mock_bridge.py          ★ 無 rospy、無硬體；production 拒絕啟動
+│   ├── route_follower.py       循跡 + safe-stop（ROS 可注入，故可離線測試）
+│   ├── aurora_facade.py        換圖 + 重定位（edge-triggered 安全處理）
+│   └── bridge.py               ★ 實機 bridge（需 rospy，只能在車上跑）
+├── tests/                      89 個測試，全部不連車
 ├── verify_contract.py          vendored contract 漂移檢查
 └── Makefile
 ```
@@ -59,8 +72,11 @@ robot_integration/
 make doctor                  # 檢查兩個 Python
 make verify-contract         # vendored contract 未漂移（本地雜湊）
 make verify-contract-remote  # 另外比對 GitHub 上的 pinned commit（需網路）
-make test                    # 41 個測試（含 contract 驗證）
+make test                    # 89 個測試（含 contract 驗證）
 ```
+
+`bridge.py` 需要 rospy，只能在車上跑，因此不在 `make test` 的範圍內；
+它的可測邏輯（`RealBackend`）以注入假物件的方式涵蓋。
 
 手動玩 mock bridge：
 
