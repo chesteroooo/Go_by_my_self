@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+agent.py — 車端 outbound agent（contract v2）
+
+以網站 repo `gateway/python_agent/agent.py` 為基礎，pin commit
+acdbcb67a80a7cb1fdf6ba9a0a8268abd60a0b5d，並修掉三個問題：
+
+  1. restart reconciliation（上游 Python 版缺，Node worker.js 有）
+     「曾 accepted、結果未知」的 command 必須回 failed +
+     COMMAND_OUTCOME_UNKNOWN + operator_reconciliation_required，
+     不能只是把舊的 accepted 重送一次然後永遠停在那裡。
+
+  2. sourceSequence 持久化
+     DB 約束是 unique(command_id, source_sequence)。restart 後 sequence
+     歸零會讓 reconciliation event 撞到既有的 (command, 1) 而寫不進去。
+     採 persist-before-send：崩潰只會跳號，跳號是安全的。
+
+  3. clock sanity gate（本輪在 Jetson 上發現時鐘停在 1970）
+     contract.validate_command() 用車端本機時間判斷 expiry。時鐘不對時
+     COMMAND_EXPIRED 永遠不會觸發，過期的 DISPATCH 會被照常執行。
+     因此時間不合理就拒絕啟動，不依賴「有人記得去設時間」。
+
+硬體一律經 ros_bridge，本檔案不知道接的是 mock 還是實機。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "vendor" / "gateway" / "python_agent"))
+sys.path.insert(0, str(REPO_ROOT / "agent"))
+
+from bridge_client import BridgeClient, BridgeHardware, BridgeUnavailable  # noqa: E402
+from contract import ContractError, command_event, validate_command  # noqa: E402
+
+# 時鐘合理性下界。比專案任何可能的部署日期都早，但遠晚於 1970。
+MIN_PLAUSIBLE_TIME = datetime(2025, 1, 1, tzinfo=timezone.utc)
+
+POLL_INTERVAL_S = float(os.environ.get("ROBOT_POLL_INTERVAL_S", "2"))
+
+
+def assert_clock_sane(now: datetime | None = None) -> None:
+    """
+    時鐘不合理就拒絕啟動。
+
+    這不是潔癖：expiry 檢查、telemetry 的 observedAt、boot/sequence 排序
+    全部建立在本機時間上。時間錯了，這些保護會**默默**失效而不是報錯。
+    """
+    current = now or datetime.now(timezone.utc)
+    if current < MIN_PLAUSIBLE_TIME:
+        raise SystemExit(
+            "System clock is implausible (%s); refusing to start. "
+            "Command expiry and telemetry ordering cannot be trusted. "
+            "Set the clock (and enable NTP once the vehicle has connectivity)."
+            % current.date().isoformat()
+        )
+
+
+class DurableState:
+    """
+    Command ledger + sourceSequence，原子寫入（tmp + rename，0600）。
+
+    絕不寫入 token、PII 或精準座標 —— 只有 commandId、事件與 sequence。
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.lock = threading.Lock()
+        self.records: dict[str, Any] = {}
+        self.sequence = 0
+        if path.exists():
+            try:
+                stored = json.loads(path.read_text(encoding="utf-8"))
+            except ValueError as error:
+                # ledger 壞掉 = 失去 dedup 與 sequence 依據，可能重跑已完成的 command。
+                # 必須吵鬧地停下來讓人處理，不能靜默當成空白重新開始。
+                raise SystemExit(
+                    "Command ledger at %s is corrupt (%s); refusing to start. "
+                    "Deduplication and sourceSequence cannot be trusted — "
+                    "have an operator reconcile before removing it." % (path, error)
+                ) from error
+            # 兼容上游只存 commands 的舊格式
+            if isinstance(stored, dict) and "commands" in stored:
+                self.records = stored.get("commands", {})
+                self.sequence = int(stored.get("sequence", 0))
+            elif isinstance(stored, dict):
+                self.records = stored
+
+    def _flush_locked(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.path.with_suffix(".tmp")
+        payload = {"commands": self.records, "sequence": self.sequence}
+        temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.chmod(temporary, 0o600)
+        temporary.replace(self.path)
+
+    def get(self, command_id: str) -> Any:
+        with self.lock:
+            return self.records.get(command_id)
+
+    def put(self, command_id: str, value: Any) -> None:
+        with self.lock:
+            self.records[command_id] = value
+            self._flush_locked()
+
+    def next_sequence(self) -> int:
+        """
+        persist-before-send：先寫檔再回傳。
+
+        崩潰只會造成跳號（server 只要求同一 command 內唯一），
+        反過來 send-then-persist 會重用號碼並撞上 unique 約束。
+        """
+        with self.lock:
+            self.sequence += 1
+            self._flush_locked()
+            return self.sequence
+
+
+class ControlPlane:
+    def __init__(self, base_url: str, vehicle_id: str, client_id: str, token: str) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.vehicle_id = vehicle_id
+        self.headers = {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "x-robot-client-id": client_id,
+            "authorization": "Bearer %s" % token,
+        }
+
+    def request(self, path: str, method: str = "GET", body: Any = None) -> Any:
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        request = urllib.request.Request(self.base_url + path, data=data,
+                                         method=method, headers=self.headers)
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    def commands(self) -> list:
+        query = urllib.parse.urlencode({"vehicleId": self.vehicle_id})
+        envelope = self.request("/api/v1/robot/commands?%s" % query)
+        return envelope.get("data", [])
+
+    def post_event(self, event: dict) -> None:
+        self.request("/api/v1/robot/commands/%s/events" % event["commandId"], "POST", event)
+
+
+class Agent:
+    def __init__(self, control_plane: ControlPlane, hardware, state: DurableState, log=print) -> None:
+        self.control_plane = control_plane
+        self.hardware = hardware
+        self.state = state
+        self.log = log
+        self.executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="robot-command")
+        self.active: set = set()
+        self.lock = threading.Lock()
+
+    def next_sequence(self) -> int:
+        return self.state.next_sequence()
+
+    # ------------------------------------------------------------ 接收
+    def accept(self, raw: dict) -> None:
+        try:
+            command = validate_command(raw, self.control_plane.vehicle_id)
+        except ContractError as error:
+            if isinstance(raw, dict) and raw.get("commandId"):
+                self.post_event_safely(
+                    command_event(raw, "rejected", self.next_sequence(), error_code=error.code))
+            return
+
+        command_id = command["commandId"]
+        prior = self.state.get(command_id)
+        with self.lock:
+            is_active = command_id in self.active
+
+        if prior:
+            if prior.get("finalEvent"):
+                self.post_event_safely(prior["finalEvent"])
+                return
+            if is_active and prior.get("acceptedEvent"):
+                # 還在這個 process 裡跑，重送 accepted 即可
+                self.post_event_safely(prior["acceptedEvent"])
+                return
+            # ★ 曾 accepted、不在執行中、也沒有 final —— 結果未知。
+            #   不得猜 completed，交給 operator reconciliation。
+            unknown = command_event(
+                command, "failed", self.next_sequence(),
+                evidence={"recovery": "operator_reconciliation_required"},
+                error_code="COMMAND_OUTCOME_UNKNOWN")
+            self.state.put(command_id, {**prior, "finalEvent": unknown})
+            self.log("[agent] %s outcome unknown after restart -> operator reconciliation" % command_id)
+            self.post_event_safely(unknown)
+            return
+
+        accepted = command_event(command, "accepted", self.next_sequence())
+        self.state.put(command_id, {"acceptedEvent": accepted})
+        with self.lock:
+            self.active.add(command_id)
+        accepted_delivery = self.executor.submit(self.post_event_safely, accepted)
+        self.executor.submit(self.finish, command, accepted, accepted_delivery)
+
+    def post_event_safely(self, event: dict) -> bool:
+        try:
+            self.control_plane.post_event(event)
+            return True
+        except Exception:
+            return False
+
+    def finish(self, command: dict, accepted: dict, accepted_delivery: Any) -> None:
+        command_id = command["commandId"]
+        try:
+            try:
+                result = self.hardware.execute(command)
+                final = command_event(command, result["state"], self.next_sequence(),
+                                      result.get("evidence", {}), result.get("errorCode"))
+            except BridgeUnavailable as error:
+                # bridge 斷線 = 結果未知，一律 failed，不得猜 completed
+                final = command_event(command, "failed", self.next_sequence(),
+                                      evidence={"recovery": "operator_reconciliation_required"},
+                                      error_code=error.code)
+            except Exception as error:
+                final = command_event(command, "failed", self.next_sequence(),
+                                      error_code=getattr(error, "code", "HARDWARE_EXECUTION_FAILED"))
+            self.state.put(command_id, {"acceptedEvent": accepted, "finalEvent": final})
+            accepted_delivery.result()
+            self.post_event_safely(final)
+        finally:
+            with self.lock:
+                self.active.discard(command_id)
+
+    def run(self) -> None:
+        while True:
+            try:
+                for command in self.control_plane.commands():
+                    self.accept(command)
+            except (urllib.error.URLError, TimeoutError):
+                pass
+            time.sleep(POLL_INTERVAL_S)
+
+
+def assert_adapter_supported(adapter: str) -> None:
+    """
+    adapter 名稱先驗，且必須排在 identity 檢查**之前**。
+
+    「這個 adapter 根本沒實作」比「你沒給憑證」更根本；順序反了的話，
+    把 PYTHON_AGENT_ADAPTER 設成 aurora-ros 卻沒帶憑證時，會看到誤導的
+    「identity incomplete」，讓人以為補上 token 就能跑實機。
+    """
+    if adapter == "aurora-ros":
+        raise SystemExit("Aurora/ROS adapter is not implemented; physical capability fails closed.")
+    if adapter != "mock-bridge":
+        raise SystemExit("Unknown PYTHON_AGENT_ADAPTER %r; refusing to start." % adapter)
+
+
+def build_hardware(adapter: str, log=print):
+    """adapter 選擇。名稱已由 assert_adapter_supported 先驗過。"""
+    assert_adapter_supported(adapter)
+    socket_path = os.environ.get("GBM_BRIDGE_SOCKET", "/run/gbm/ros-bridge.sock")
+    client = BridgeClient(socket_path, log=log)
+    client.connect()
+    client.start_keepalive()
+    return BridgeHardware(client, log=log)
+
+
+def main() -> None:
+    assert_clock_sane()
+
+    deploy_environment = os.environ.get("GATEWAY_DEPLOY_ENV", "local")
+    adapter = os.environ.get("PYTHON_AGENT_ADAPTER", "mock-bridge")
+    if deploy_environment == "production" and adapter != "aurora-ros":
+        raise SystemExit("Mock/dry-run adapters are forbidden in production.")
+    assert_adapter_supported(adapter)
+
+    required = {name: os.environ.get(name, "")
+                for name in ("CONTROL_PLANE_URL", "ROBOT_VEHICLE_ID",
+                             "ROBOT_CLIENT_ID", "ROBOT_CLIENT_TOKEN")}
+    if not all(required.values()):
+        raise SystemExit("Robot identity/control plane environment is incomplete.")
+
+    if os.environ.get("SUPPORTED_CONTRACT_VERSION", "2") != "2":
+        raise SystemExit("Unknown major contract version; agent fails closed.")
+
+    control_plane = ControlPlane(required["CONTROL_PLANE_URL"], required["ROBOT_VEHICLE_ID"],
+                                 required["ROBOT_CLIENT_ID"], required["ROBOT_CLIENT_TOKEN"])
+    state = DurableState(Path(os.environ.get("PYTHON_AGENT_LEDGER",
+                                             "state/python-agent-ledger.json")))
+    hardware = build_hardware(adapter)
+    Agent(control_plane, hardware, state).run()
+
+
+if __name__ == "__main__":
+    main()

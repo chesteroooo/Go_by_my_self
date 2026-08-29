@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Phase 2 循跡後端測試 —— 不需要 ROS、不需要車。
+
+重點在 safe-stop 的**失敗**路徑：底盤沒有 ROS 層的 cmd_vel 逾時，
+所以「發一次零速就當作停好了」是不成立的假設（見 ROBOT_INVENTORY.md §0.5.2）。
+"""
+
+from __future__ import annotations
+
+import sys
+import threading
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "ros_bridge"))
+
+from route_follower import (  # noqa: E402
+    MAX_LATERAL,
+    POSE_TIMEOUT,
+    RouteFollower,
+    SafeStopFailed,
+)
+
+QUIET = lambda *args, **kwargs: None  # noqa: E731
+
+
+class FakeRos:
+    """假 ROS，虛擬時鐘。sleep 只推進時間，所以測試是即時的。"""
+
+    def __init__(self, speed=0.0, pose=(0.0, 0.0, 0.0), pose_age=0.0):
+        self.lock = threading.Lock()
+        self.time = 1000.0
+        self.commands = []            # [(v, w)]
+        self.shutdown = False
+        self._speed = speed
+        self._pose = pose
+        self._pose_age = pose_age
+        self.stop_after_zero_commands = None   # 收到幾則零速後，odom 才顯示停止
+
+    # -- follower 用的介面
+    def is_shutdown(self):
+        with self.lock:
+            return self.shutdown
+
+    def now(self):
+        with self.lock:
+            return self.time
+
+    def sleep(self, seconds):
+        with self.lock:
+            self.time += seconds
+
+    def publish_cmd(self, v, w):
+        with self.lock:
+            self.commands.append((v, w))
+            if (self.stop_after_zero_commands is not None
+                    and v == 0.0 and w == 0.0
+                    and self.zero_count_locked() >= self.stop_after_zero_commands):
+                self._speed = 0.0
+
+    def zero_count_locked(self):
+        return sum(1 for v, w in self.commands if v == 0.0 and w == 0.0)
+
+    def get_pose(self):
+        with self.lock:
+            return self._pose, self._pose_age
+
+    def get_speed(self):
+        with self.lock:
+            return self._speed
+
+    # -- 測試用
+    def set(self, **fields):
+        with self.lock:
+            for key, value in fields.items():
+                setattr(self, "_" + key if key in ("speed", "pose", "pose_age") else key, value)
+
+    @property
+    def zero_commands(self):
+        with self.lock:
+            return self.zero_count_locked()
+
+    @property
+    def last_command(self):
+        with self.lock:
+            return self.commands[-1] if self.commands else None
+
+
+class FakePursuit:
+    """可控的 pure pursuit 替身。"""
+
+    def __init__(self, steps_to_goal=5, lateral=0.05):
+        self.i_near = 0
+        self.steps = 0
+        self.steps_to_goal = steps_to_goal
+        self.lateral = lateral
+
+    def step(self, x, y, yaw):
+        self.steps += 1
+        self.i_near = min(self.steps, 99)
+        done = self.steps >= self.steps_to_goal
+        return 0.5, 0.1, {"done": done, "lateral": self.lateral,
+                          "remain": max(0.0, self.steps_to_goal - self.steps),
+                          "resnap": False}
+
+
+def build(ros, pursuit=None, cumulative=None):
+    pursuit = pursuit or FakePursuit()
+    cumulative = cumulative if cumulative is not None else list(range(100))
+    follower = RouteFollower(
+        ros,
+        pure_pursuit_factory=lambda wp, cum: pursuit,
+        plan_loader=lambda leg_id: ([(0, 0)], cumulative),
+        log=QUIET)
+    return follower, pursuit
+
+
+def wait_done(follower, timeout=10.0):
+    deadline = threading.Event()
+    for _ in range(int(timeout * 200)):
+        if follower.status()["done"]:
+            return True
+        deadline.wait(0.005)
+    return follower.status()["done"]
+
+
+class ReachingGoal(unittest.TestCase):
+    def test_completed_and_sustains_zero_velocity(self):
+        ros = FakeRos(speed=0.0)
+        follower, _ = build(ros)
+        follower.start_leg("A_B")
+        self.assertTrue(wait_done(follower))
+
+        status = follower.status()
+        self.assertEqual(status["outcome"], "completed")
+        self.assertEqual(status["state"], "at_stop")
+        self.assertEqual(ros.last_command, (0.0, 0.0))
+        # ★ 不是發一次就算 —— 必須持續發
+        self.assertGreater(ros.zero_commands, 10,
+                           "safe-stop must publish zero repeatedly, not once")
+
+    def test_never_commands_reverse(self):
+        ros = FakeRos(speed=0.0)
+        follower, _ = build(ros)
+        follower.start_leg("A_B")
+        wait_done(follower)
+        self.assertTrue(all(v >= 0.0 for v, _ in ros.commands),
+                        "safe-stop and driving must never command reverse")
+
+
+class SafeStopFailure(unittest.TestCase):
+    """★ 車停不下來時，絕不能回報成功。"""
+
+    def test_persistent_motion_reports_safe_stop_failed(self):
+        ros = FakeRos(speed=0.4)          # odom 一直說還在動
+        follower, _ = build(ros)
+        follower.start_leg("A_B")
+        self.assertTrue(wait_done(follower))
+
+        status = follower.status()
+        self.assertEqual(status["outcome"], "failed")
+        self.assertEqual(status["errorCode"], SafeStopFailed.code)
+        self.assertEqual(status["state"], "fault")
+
+    def test_missing_odom_feedback_is_not_treated_as_stopped(self):
+        ros = FakeRos(speed=None)         # 完全沒有回授
+        follower, _ = build(ros)
+        follower.start_leg("A_B")
+        self.assertTrue(wait_done(follower))
+        self.assertEqual(follower.status()["errorCode"], SafeStopFailed.code)
+
+    def test_cancel_reports_failure_when_vehicle_keeps_moving(self):
+        ros = FakeRos(speed=0.4)
+        follower, _ = build(ros, pursuit=FakePursuit(steps_to_goal=10_000))
+        follower.start_leg("A_B")
+        result = follower.request_cancel()
+        self.assertFalse(result["safeStop"])
+        self.assertEqual(result["errorCode"], SafeStopFailed.code)
+
+    def test_vehicle_that_stops_late_still_succeeds(self):
+        ros = FakeRos(speed=0.4)
+        ros.stop_after_zero_commands = 5   # 發了幾則零速之後才真的停
+        follower, _ = build(ros, pursuit=FakePursuit(steps_to_goal=10_000))
+        follower.start_leg("A_B")
+        result = follower.request_cancel()
+        self.assertTrue(result["safeStop"])
+        self.assertEqual(result["state"], "safe_stopped")
+
+
+class Cancellation(unittest.TestCase):
+    def test_cancel_stops_a_long_leg(self):
+        ros = FakeRos(speed=0.0)
+        follower, _ = build(ros, pursuit=FakePursuit(steps_to_goal=10_000))
+        follower.start_leg("A_B")
+        result = follower.request_cancel()
+
+        self.assertTrue(result["safeStop"])
+        status = follower.status()
+        self.assertEqual(status["outcome"], "failed")
+        self.assertEqual(status["errorCode"], "COMMAND_CANCELLED_SAFE")
+        self.assertEqual(ros.last_command, (0.0, 0.0))
+
+    def test_cancel_is_idempotent(self):
+        ros = FakeRos(speed=0.0)
+        follower, _ = build(ros, pursuit=FakePursuit(steps_to_goal=10_000))
+        follower.start_leg("A_B")
+        for _ in range(3):
+            self.assertTrue(follower.request_cancel()["safeStop"])
+
+    def test_cancel_with_no_leg_still_verifies_the_vehicle_is_stopped(self):
+        ros = FakeRos(speed=0.0)
+        follower, _ = build(ros)
+        result = follower.request_cancel()
+        self.assertTrue(result["safeStop"])
+        self.assertGreater(ros.zero_commands, 0,
+                           "cancel must assert zero velocity even with no active leg")
+
+    def test_second_start_while_running_is_refused(self):
+        ros = FakeRos(speed=0.0)
+        follower, _ = build(ros, pursuit=FakePursuit(steps_to_goal=10_000))
+        follower.start_leg("A_B")
+        second = follower.start_leg("B_C")
+        self.assertFalse(second["accepted"])
+        self.assertEqual(second["errorCode"], "LEG_ALREADY_RUNNING")
+        follower.request_cancel()
+
+
+class ExistingGuardsPreserved(unittest.TestCase):
+    """手動工具的四項保護必須原樣保留。"""
+
+    def test_stale_pose_stops_but_does_not_exit(self):
+        ros = FakeRos(speed=0.0, pose_age=POSE_TIMEOUT + 1.0)
+        follower, pursuit = build(ros, pursuit=FakePursuit(steps_to_goal=3))
+        follower.start_leg("A_B")
+
+        for _ in range(400):
+            if ros.zero_commands > 5:
+                break
+            threading.Event().wait(0.005)
+
+        self.assertGreater(ros.zero_commands, 5, "stale pose must command zero")
+        self.assertEqual(pursuit.steps, 0, "pursuit must not run on a stale pose")
+        self.assertFalse(follower.status()["done"], "stale pose must not end the leg")
+        follower.request_cancel()
+
+    def test_estop_commands_zero_immediately(self):
+        ros = FakeRos(speed=0.0)
+        follower, _ = build(ros, pursuit=FakePursuit(steps_to_goal=10_000))
+        follower.start_leg("A_B")
+        follower.set_estop(True)
+
+        for _ in range(400):
+            if ros.last_command == (0.0, 0.0):
+                break
+            threading.Event().wait(0.005)
+        self.assertEqual(ros.last_command, (0.0, 0.0))
+        self.assertTrue(follower.status()["estop"])
+        follower.request_cancel()
+
+    def test_sustained_lateral_excursion_ends_as_off_route(self):
+        ros = FakeRos(speed=0.0)
+        follower, _ = build(ros, pursuit=FakePursuit(steps_to_goal=10_000,
+                                                     lateral=MAX_LATERAL + 1.0))
+        follower.start_leg("A_B")
+        self.assertTrue(wait_done(follower))
+        status = follower.status()
+        self.assertEqual(status["errorCode"], "OFF_ROUTE")
+        self.assertEqual(status["state"], "safe_stopped")
+
+    def test_ros_shutdown_safe_stops_instead_of_exiting_silently(self):
+        ros = FakeRos(speed=0.0)
+        follower, _ = build(ros, pursuit=FakePursuit(steps_to_goal=10_000))
+        follower.start_leg("A_B")
+        threading.Event().wait(0.05)
+        ros.set(shutdown=True)
+        self.assertTrue(wait_done(follower))
+        status = follower.status()
+        self.assertEqual(status["errorCode"], "ROS_SHUTDOWN")
+        self.assertEqual(ros.last_command, (0.0, 0.0))
+
+
+class PlanLoading(unittest.TestCase):
+    def test_plan_load_failure_is_reported_not_swallowed(self):
+        ros = FakeRos(speed=0.0)
+        follower = RouteFollower(
+            ros,
+            pure_pursuit_factory=lambda wp, cum: FakePursuit(),
+            plan_loader=lambda leg_id: (_ for _ in ()).throw(FileNotFoundError(leg_id)),
+            log=QUIET)
+        result = follower.start_leg("A_B")
+        self.assertFalse(result["accepted"])
+        self.assertEqual(result["errorCode"], "PLAN_LOAD_FAILED")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
