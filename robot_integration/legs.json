@@ -1,0 +1,75 @@
+{
+  "_comment": [
+    "八段示教路線的登錄表。bridge 只認 legId，路徑由這裡解析 —— agent 傳來的任何",
+    "路徑字串一律忽略（見 PLAN_REVIEW.md S-1）。",
+    "",
+    "sha256 是 2026-08-29 在 Jetson 上實算的值。載入前必須比對，不符即拒絕。",
+    "任何一段重新示教，checksum 必須跟著更新並重新簽核。",
+    "",
+    "★ mappingStatus 仍是 unapproved：A/B/C/D 對應哪四個公開站點尚未由 robot team",
+    "  與校方簽核，因此本表只能用於驗證檔案完整性，不足以授權實車行駛。",
+    "  實際授權由 contracts/physical-route-manifest.v1.json 的 capabilityEnabled 控制。"
+  ],
+  "mappingStatus": "unapproved",
+  "checksumsRecordedAt": "2026-08-29",
+  "mapDirectory": "~/maps",
+  "planDirectory": "~/Go_by_my_self/Detect/new_detect/route",
+  "legs": {
+    "A_B": {
+      "map": "A_B.stcm",
+      "plan": "routes_A_B/plan_A_B.csv",
+      "sha256": "009bcedca29f1ca739cf1dca828c1dfea241403fb017d0eeb2d12c14531055ce",
+      "lengthM": 164.7,
+      "waypoints": 281
+    },
+    "B_C": {
+      "map": "B_C.stcm",
+      "plan": "routes_B_C/plan_B_C.csv",
+      "sha256": "3eded9ec811866886ebbb51fd1e5b2723554cf1971fd8b6bb8a9044f558e16c9",
+      "lengthM": 129.2,
+      "waypoints": 219
+    },
+    "C_D": {
+      "map": "C_D.stcm",
+      "plan": "routes_C_D/plan_C_D.csv",
+      "sha256": "3c422d739d29f56bd83ef406a66f6ad317e19c9dd78ff5008f18b74d5781256a",
+      "lengthM": 151.8,
+      "waypoints": 259
+    },
+    "D_A": {
+      "map": "D_A.stcm",
+      "plan": "routes_D_A/plan_D_A.csv",
+      "sha256": "b68a175f6a559a55a47890e15739cc0501776176e8985033dedf59912449b9a4",
+      "lengthM": 432.7,
+      "waypoints": 682
+    },
+    "D_C": {
+      "map": "D_C.stcm",
+      "plan": "routes_D_C/plan_D_C.csv",
+      "sha256": "6d386171bef1b48319a5d8d3a9bfd526d37b35ec0539117b4342fc1ed38af78b",
+      "lengthM": 152.5,
+      "waypoints": 250
+    },
+    "C_B": {
+      "map": "C_B.stcm",
+      "plan": "routes_C_B/plan_C_B.csv",
+      "sha256": "dd46ba387aab1d759f7748fe66cadf1d2b900437e2eec86cad9a4c0e187006d1",
+      "lengthM": 131.5,
+      "waypoints": 226
+    },
+    "B_A": {
+      "map": "B_A.stcm",
+      "plan": "routes_B_A/plan_B_A.csv",
+      "sha256": "d7329329f8421bffe96f191f10e0c30e2067b5b27b83433303680dc4891d40c2",
+      "lengthM": 167.4,
+      "waypoints": 276
+    },
+    "A_D": {
+      "map": "A_D.stcm",
+      "plan": "routes_A_D/plan_A_D.csv",
+      "sha256": "378cdb36fbed06dc27cb5b79447c00f0e3b832039b2803c7ea192e4a3094eee8",
+      "lengthM": 432.7,
+      "waypoints": 752
+    }
+  }
+}
