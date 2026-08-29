@@ -186,6 +186,35 @@ Phase 2 開工前對底盤驅動做的唯讀程式碼調查。
 >   狀況（crash、OOM、ssh 斷線）都會讓車以最後速度繼續前進 —— 這會直接影響
 >   Phase 6 的 GO 判斷與實體 e-stop 的必要性。
 
+### 0.5.3 底盤唯讀實測（2026-08-30，車輛未移動）
+
+第一次啟動車上節點。**全程未發布任何 `/cmd_vel`，輪子沒有轉動。**
+
+先讀原始碼確認節點本身不會主動送速度，才啟動：序列埠只有兩處寫入 ——
+`Cmd_Vel_Callback` 內（要有人發 `/cmd_vel` 才觸發），以及**解構子**
+（送全零後關閉埠）。以 SIGINT 關閉，讓解構子正常執行。
+
+| 量測 | 結果 |
+|---|---|
+| `/odom` 頻率 | **19.99 Hz**（≈20 Hz） |
+| `/odom` `twist.twist.linear.x` | **0.0**（車靜止，正確） |
+| `/PowerVoltage` | **25.90 V**（實際電池電壓） |
+| `/cmd_vel` 發佈者 | **None**（只有底盤節點在訂閱，證實無人發送） |
+| `/imu` | 存在 |
+| 序列埠 | `/dev/wheeltec_controller` → `ttyACM0`，STM32 通訊正常 |
+
+**驗證了 `bridge.py` 的三個假設**：
+
+1. topic 名稱 `/odom`、`/PowerVoltage`、`/cmd_vel` 全部正確；
+2. odom **20 Hz** 與 `route_follower.py` 的 `RATE_HZ = 20` 相符 ——
+   safe-stop 的速度驗證每個控制週期都有新的回授；
+3. 電壓確實可讀 → **U4 完全解除**。依 contract，`voltageV` 可送，
+   但 `percent` 在放電曲線校正前**必須** `null`。
+
+**尚未進行**：STM32 指令逾時實驗（發非零 `/cmd_vel` 後停止發布，看輪子是否自停）。
+那一步會讓輪子轉動，需要輪子架空、robot owner 在場、實體 e-stop 在手。
+**U3 仍為 `UNKNOWN`。**
+
 ### 0.5.1 🔴 U0 仍然成立：車上確實沒有外網（已在實機複驗）
 
 ```
@@ -467,12 +496,12 @@ DB 端 `vehicles.route_validation_enabled=false`、`physical_route_legs.mapping_
 | 5 | 物理座標系、原點、單位、方向 | `MEASURED-0827` | **公尺、右手系、yaw 逆時針為正**。每張 `.stcm` 原點 = 該段起站；另有整合座標系供跨段顯示 |
 | 6 | GPS 可用性 | `MEASURED-0827` | **無 GPS**，室外亦為純視覺 SLAM |
 | 7 | ROS map/odom/base frames | `MEASURED-0827` | `aurora_map → aurora_odom → aurora_base_link`，刻意與 wheeltec 的 `map→odom→base_link` **分離** |
-| 8 | Pose 頻率、精度、jitter | `MEASURED-0827` | **~15 Hz**（launch 設定 20 Hz，實測 15 Hz —— 差異待釐清）。離線模擬橫向誤差中位 0.15 m／最大 0.62 m。**重定位收斂瞬間位姿可跳 ~2 m** |
+| 8 | Pose 頻率、精度、jitter | `MEASURED-0827` | Aurora pose **~15 Hz**（odom 另實測 19.99 Hz）（launch 設定 20 Hz，實測 15 Hz —— 差異待釐清）。離線模擬橫向誤差中位 0.15 m／最大 0.62 m。**重定位收斂瞬間位姿可跳 ~2 m** |
 | 9 | 現有 route representation | `MEASURED-0827` | 八段 CSV 折線 `plan_X_Y.csv`(`x,y,yaw_rad`) + 每段一張 `.stcm`（`~/maps/` 齊全，65–266 MB） |
 | 10 | Command transport / API | `CONFIRMED-PC` | **不存在**。循跡控制器只有 CLI + 鍵盤（見 §4.3）。本計畫採 HTTPS outbound polling |
 | 11 | 網路條件 | 🔴 `MEASURED-0827` | **車上完全沒有外網**：DNS fail、`8.8.8.8` 100% loss、原 Wi-Fi AP 已不存在。見 §1.1 —— **P0 阻塞** |
 | 12 | Vehicle identifier 與 credential provisioning owner | `UNKNOWN` | 待網站／staging owner 配發，尚無 vehicle UUID |
-| 13 | Battery data 與低電量行為 | `MEASURED-0827` / 部分 `UNKNOWN` | `turn_on_wheeltec_robot` 發布 **`PowerVoltage` (`std_msgs/Float32`, 伏特)**。**電量百分比曲線未校正 → `percent` 必須送 `null`**。低電量策略 `UNKNOWN` |
+| 13 | Battery data 與低電量行為 | ✅ `CONFIRMED-LIVE` / 策略 `UNKNOWN` | **`/PowerVoltage` (`std_msgs/Float32`, 伏特)，2026-08-30 實測 25.90 V**。**百分比曲線未校正 → `percent` 必須送 `null`**。低電量策略仍 `UNKNOWN` |
 | 14 | Emergency stop owner、trigger、復原 | 🔴 部分 `MEASURED-0827` / `UNKNOWN` | 現有**軟體**手段：SPACE 鍵、位姿逾時 1.5 s、橫向 >3.0 m 持續 1.0 s。**實體 e-stop 是否存在、由誰持有、如何復原 —— 仍 `UNKNOWN`，Phase 6 硬阻塞** |
 | 15 | Compartment open/close API | `NOT AVAILABLE` | 無此硬體 → `OPEN_COMPARTMENT` 必須 `rejected` |
 | 16 | Door / lock / item-present sensors | `NOT AVAILABLE` | 無 |
