@@ -44,12 +44,21 @@ sys.path.insert(0, str(REPO_ROOT / "vendor" / "gateway" / "python_agent"))
 sys.path.insert(0, str(REPO_ROOT / "agent"))
 
 from bridge_client import BridgeClient, BridgeHardware, BridgeUnavailable  # noqa: E402
-from contract import ContractError, command_event, validate_command  # noqa: E402
+from contract import ContractError, ROUTE_CHECKSUM, ROUTE_VERSION, command_event, validate_command  # noqa: E402
+from projection import ProgressMonotonic, SegmentProjector  # noqa: E402
+from telemetry import (  # noqa: E402
+    OutOfOrder,
+    RateLimited,
+    TelemetryBuilder,
+    TelemetrySender,
+    new_boot_id,
+)
 
 # 時鐘合理性下界。比專案任何可能的部署日期都早，但遠晚於 1970。
 MIN_PLAUSIBLE_TIME = datetime(2025, 1, 1, tzinfo=timezone.utc)
 
 POLL_INTERVAL_S = float(os.environ.get("ROBOT_POLL_INTERVAL_S", "2"))
+TELEMETRY_INTERVAL_S = float(os.environ.get("ROBOT_TELEMETRY_INTERVAL_S", "1"))
 
 
 def assert_clock_sane(now: datetime | None = None) -> None:
@@ -154,6 +163,80 @@ class ControlPlane:
 
     def post_event(self, event: dict) -> None:
         self.request("/api/v1/robot/commands/%s/events" % event["commandId"], "POST", event)
+
+    def post_telemetry(self, envelope: dict) -> None:
+        """
+        把 HTTP 狀態翻成 sender 認得的例外。
+
+        429 要退讓；409 TELEMETRY_OUT_OF_ORDER 表示退休 boot 或倒退的 sequence
+        —— 那只記錄，不重試（重試永遠不會成功，只會製造流量）。
+        """
+        try:
+            self.request("/api/v1/robot/telemetry", "POST", envelope)
+        except urllib.error.HTTPError as error:
+            if error.code == 429:
+                raise RateLimited() from error
+            if error.code == 409:
+                body = ""
+                try:
+                    body = error.read().decode("utf-8", "replace")
+                except Exception:
+                    pass
+                if "TELEMETRY_OUT_OF_ORDER" in body:
+                    raise OutOfOrder() from error
+            raise
+
+
+class TelemetryLoop:
+    """
+    每秒把車端物理狀態送出去。與 command polling 分開跑，
+    所以一個 3–8 分鐘的 DISPATCH 不會讓 telemetry 靜默。
+    """
+
+    def __init__(self, hardware, sender, progress: ProgressMonotonic,
+                 interval_s: float = TELEMETRY_INTERVAL_S, log=print) -> None:
+        self.hardware = hardware
+        self.sender = sender
+        self.progress = progress
+        self.interval_s = interval_s
+        self.log = log
+        self._stop = threading.Event()
+        self._thread = None
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._loop, name="telemetry", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def tick(self) -> None:
+        try:
+            physical = self.hardware.telemetry()
+        except BridgeUnavailable:
+            # bridge 不見了 —— 不猜位置，送一則明確的 invalid
+            physical = {"vehicleState": "fault", "localized": False, "pose": None}
+        except Exception as error:
+            self.log("[telemetry] hardware read failed: %s" % type(error).__name__)
+            return
+
+        leg_id = physical.get("legId")
+        raw_progress = physical.get("legProgress")
+        now = time.monotonic()
+        if leg_id and raw_progress is not None:
+            physical = dict(physical,
+                            legProgress=self.progress.update(leg_id, float(raw_progress), now))
+        self.sender.publish(physical, settling=self.progress.settling(now))
+        self.sender.backfill()
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self.interval_s):
+            try:
+                self.tick()
+            except Exception as error:
+                self.log("[telemetry] tick failed: %s" % type(error).__name__)
 
 
 class Agent:
@@ -296,7 +379,22 @@ def main() -> None:
     state = DurableState(Path(os.environ.get("PYTHON_AGENT_LEDGER",
                                              "state/python-agent-ledger.json")))
     hardware = build_hardware(adapter)
-    Agent(control_plane, hardware, state).run()
+
+    projector = SegmentProjector.from_path(REPO_ROOT / "calibration.json",
+                                           ROUTE_VERSION, ROUTE_CHECKSUM)
+    if not projector.approved:
+        print("[agent] physical-to-schematic calibration is %r — telemetry will send route=null"
+              % projector.status()["status"])
+    builder = TelemetryBuilder(required["ROBOT_VEHICLE_ID"], new_boot_id(), projector=projector,
+                               route_version=ROUTE_VERSION, route_checksum=ROUTE_CHECKSUM)
+    sender = TelemetrySender(control_plane.post_telemetry, state, builder)
+    telemetry = TelemetryLoop(hardware, sender, ProgressMonotonic())
+    telemetry.start()
+
+    try:
+        Agent(control_plane, hardware, state).run()
+    finally:
+        telemetry.stop()
 
 
 if __name__ == "__main__":
