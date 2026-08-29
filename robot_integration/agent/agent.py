@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import sys
 import threading
 import time
@@ -248,6 +249,22 @@ class Agent:
         self.executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="robot-command")
         self.active: set = set()
         self.lock = threading.Lock()
+        self._stop = threading.Event()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def shutdown(self, wait: bool = True) -> None:
+        """
+        ★ 一定要關掉 executor。
+
+        ThreadPoolExecutor 的 worker 不是 daemon，直譯器結束時會 join 它們；
+        沒有 shutdown() 就永遠等不到工作，process 卡住不退。實測 SIGINT 之後
+        agent 會存活 —— 於是操作者以為關掉了，實際上還在送 telemetry，
+        下一個 agent 起來時兩邊互相把對方的 boot 退休。
+        """
+        self._stop.set()
+        self.executor.shutdown(wait=wait)
 
     def next_sequence(self) -> int:
         return self.state.next_sequence()
@@ -323,13 +340,23 @@ class Agent:
                 self.active.discard(command_id)
 
     def run(self) -> None:
-        while True:
+        while not self._stop.is_set():
             try:
                 for command in self.control_plane.commands():
+                    if self._stop.is_set():
+                        break
                     self.accept(command)
             except (urllib.error.URLError, TimeoutError):
                 pass
-            time.sleep(POLL_INTERVAL_S)
+            except KeyboardInterrupt:
+                self.log("[agent] interrupted; shutting down")
+                break
+            except Exception as error:
+                # 非預期錯誤（例如畸形回應）不該讓 poll loop 無聲地死掉。
+                # 記錄後繼續 —— ledger 會擋掉重複執行，所以重試是安全的。
+                self.log("[agent] poll failed: %s: %s" % (type(error).__name__, error))
+            if self._stop.wait(POLL_INTERVAL_S):
+                break
 
 
 def assert_adapter_supported(adapter: str) -> None:
@@ -391,10 +418,24 @@ def main() -> None:
     telemetry = TelemetryLoop(hardware, sender, ProgressMonotonic())
     telemetry.start()
 
+    agent = Agent(control_plane, hardware, state)
+
+    def handle_signal(signum, _frame):
+        print("[agent] signal %d received; stopping" % signum)
+        agent.stop()
+        telemetry.stop()
+
+    for name in ("SIGTERM", "SIGINT"):
+        signal.signal(getattr(signal, name), handle_signal)
+
     try:
-        Agent(control_plane, hardware, state).run()
+        agent.run()
+    except KeyboardInterrupt:
+        pass
     finally:
         telemetry.stop()
+        # 沒有 shutdown 的話，非 daemon 的 worker 會讓 process 永遠不退
+        agent.shutdown(wait=False)
 
 
 if __name__ == "__main__":

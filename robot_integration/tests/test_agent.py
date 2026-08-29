@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import json
 import sys
+import time
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -48,6 +49,16 @@ class FakeControlPlane:
         self.vehicle_id = vehicle_id
         self.events = []
         self.fail_next = 0
+        self.queued = []
+        self.poll_error = None
+        self.polls = 0
+
+    def commands(self):
+        self.polls += 1
+        if self.poll_error is not None:
+            raise self.poll_error
+        pending, self.queued = self.queued, []
+        return pending
 
     def post_event(self, event):
         if self.fail_next > 0:
@@ -265,6 +276,62 @@ class AgentBehaviour(unittest.TestCase):
         for forbidden in ("token", "authorization", "bearer", "password",
                           "phone", "email", "rawpose"):
             self.assertNotIn(forbidden, raw, "ledger must not contain %r" % forbidden)
+
+
+class Shutdown(unittest.TestCase):
+    """
+    ★ 車上實測：SIGINT 之後 agent 仍存活。
+
+    ThreadPoolExecutor 的 worker 不是 daemon，直譯器結束時會 join 它們；
+    沒有 shutdown() 就永遠卡住。後果不只是「關不掉」—— 操作者以為關了，
+    實際上還在送 telemetry，下一個 agent 起來時兩邊互相退休對方的 boot。
+    """
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.state_path = Path(self.temporary.name) / "ledger.json"
+
+    def test_run_returns_after_stop(self):
+        import threading
+        agent, _, _ = make_agent(state_path=self.state_path)
+        finished = threading.Event()
+
+        def run():
+            agent.run()
+            finished.set()
+        threading.Thread(target=run, daemon=True).start()
+        time.sleep(0.2)
+        agent.stop()
+        self.assertTrue(finished.wait(5.0), "run() must return once stop() is called")
+        agent.shutdown()
+
+    def test_an_unexpected_poll_error_does_not_kill_the_loop(self):
+        """畸形回應不該讓 agent 無聲地停止收命令。"""
+        import threading
+        plane = FakeControlPlane()
+        plane.poll_error = ValueError("malformed response")
+        agent, _, _ = make_agent(control_plane=plane, state_path=self.state_path)
+        threading.Thread(target=agent.run, daemon=True).start()
+        deadline = time.time() + 6.0
+        while time.time() < deadline and plane.polls < 2:
+            time.sleep(0.05)
+        agent.stop()
+        agent.shutdown()
+        self.assertGreaterEqual(plane.polls, 2,
+                                "the loop must keep polling after an unexpected error")
+
+    def test_shutdown_releases_the_executor_threads(self):
+        import threading
+        before = threading.active_count()
+        agent, _, _ = make_agent(state_path=self.state_path)
+        agent.accept(fresh(DISPATCH, **{}))     # 讓 executor 真的起執行緒
+        agent.shutdown()
+        deadline = time.time() + 5.0
+        while time.time() < deadline and threading.active_count() > before:
+            time.sleep(0.05)
+        self.assertLessEqual(threading.active_count(), before + 1,
+                             "executor threads must not outlive shutdown")
 
 
 class StartupGates(unittest.TestCase):
