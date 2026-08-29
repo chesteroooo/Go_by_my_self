@@ -12,7 +12,14 @@ source of truth，本目錄 **pin** 它的完整 commit SHA（見 [`PINNED_CONTR
 
 ## 現況
 
-**Phase 1 完成；Phase 2 程式碼完成，尚未在實機驗證。車還不會動。**
+**Phase 1–3 程式完成。車還不會動。**
+
+- Phase 1：contract agent + mock bridge — 完成
+- Phase 2：Aurora/ROS adapter — 完成，**已在車上以假 Aurora 驗證協定層（27 項全過）**
+- Phase 3：telemetry + route projection — 完成，PC 測試通過，車上驗證待鏈路恢復
+
+單元測試 **156 個**。車上整合測試抓到四個單元測試抓不到的 bug，都已修正
+（詳見 `INTEGRATION_PLAN.md` §11.2）。
 
 **兩道獨立閘門，都要處理才可能讓真車動**：
 
@@ -61,7 +68,15 @@ robot_integration/
 │   ├── route_follower.py       循跡 + safe-stop（ROS 可注入，故可離線測試）
 │   ├── aurora_facade.py        換圖 + 重定位（edge-triggered 安全處理）
 │   └── bridge.py               ★ 實機 bridge（需 rospy，只能在車上跑）
-├── tests/                      89 個測試，全部不連車
+├── calibration.json            （尚不存在）實體弧長 → 示意 segment 的切分點
+├── agent/
+│   ├── telemetry.py            telemetry v2 組裝、緩衝、限速、遮蔽
+│   └── projection.py           leg 進度 → segmentId（未簽核則不投影）
+├── tools/
+│   ├── fake_aurora_node.py     假 Aurora，用於無硬體時測 rospy 層
+│   ├── fake_control_plane.py   假 robot-api，用於無 staging 時測外送鏈
+│   └── bridge_smoke.py         對執行中的 bridge 跑情境測試
+├── tests/                      156 個測試，全部不連車
 ├── verify_contract.py          vendored contract 漂移檢查
 └── Makefile
 ```
@@ -97,7 +112,10 @@ make dev-agent
 2. **legId 白名單** —— `start_leg` 只收八段之一，**絕不接受路徑字串**。
    plan 與 `.stcm` 的路徑由 bridge 自己解析。bridge 不信任 agent。
 
-3. **Clock sanity gate** —— 系統時間早於 2025-01-01 就拒絕啟動。
+3. **投影閘門** —— 校正未簽核就送 `route: null`。示意圖座標是像素，
+   實體切分點只能實地量測；投影一個沒人量過的數字，網站上的車會停在錯的地方。
+
+4. **Clock sanity gate** —— 系統時間早於 2025-01-01 就拒絕啟動。
    contract 的 expiry 檢查用的是車端本機時間；時鐘不對時
    `COMMAND_EXPIRED` 會**默默**失效，過期的 DISPATCH 會被照常執行。
    （2026-08-29 實測發現 Jetson 時鐘停在 1970。）

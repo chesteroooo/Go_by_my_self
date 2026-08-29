@@ -472,8 +472,8 @@ Phase 6 第一輪**只跑單段**，天然避開換圖。
 | Phase | 進入條件 | 目前 |
 |---|---|---|
 | 1 車端 contract + mock bridge | 網站基線全綠 | ✅ **完成**（2026-08-29，見 §15） |
-| 2 Aurora/ROS adapter | ~~U1~~ ✅ 已解除；需 Phase 1 review 通過 | 🟡 **可進行**（不需外網） |
-| 3 Telemetry / 地圖同步 | Phase 2 通過 + §2.2 選項 A 或 B | 🟡 **可進行**（不需外網） |
+| 2 Aurora/ROS adapter | — | ✅ **程式完成**，已在車上以假 Aurora 驗證協定層（見 §11.2） |
+| 3 Telemetry / 地圖同步 | — | 🟡 **程式完成、PC 測試通過**；車上驗證待 USB 鏈路恢復 |
 | 4 Production-shaped staging | 🔴 **U0 車輛外網** + staging owner 交付 §12 | 🔴 NO-GO（U0） |
 | 5 靜態硬體驗證 | **U0、U1、U2、U3 解除**、robot owner 在場、e-stop 在手 | 🔴 NO-GO |
 | 6 Supervised single-leg no-cargo | **Physical GO checklist 全綠 + 使用者明確授權** | 🔴 NO-GO |
@@ -513,6 +513,57 @@ Phase 6 第一輪**只跑單段**，天然避開換圖。
 🔴 **Jetson 上的 `~/Go_by_my_self` 仍不是 git repo**（無 GitHub 憑證可 clone）。
 目前是用 tar over ssh 部署，**無法追版本、無法確認車上跑的是哪個 commit**。
 Phase 2 之前必須解決：在 Jetson 上放置可讀取 private repo 的 deploy key 或 token。
+
+## 11.2 Phase 2／3 進度與車上整合測試（2026-08-29～30）
+
+### 已完成
+
+| 項目 | 狀態 |
+|---|---|
+| `route_follower.py`（循跡 + safe-stop，ROS 可注入） | ✅ 完成，含突變測試 |
+| `aurora_facade.py`（換圖 + 重定位，edge-triggered 安全處理） | ✅ 完成 |
+| `bridge.py`（實機 bridge，rospy） | ✅ 完成，車上跑過 |
+| `legs.json`（八段 `.stcm` 路徑與 SHA-256） | ✅ 完成 |
+| `telemetry.py` + `projection.py`（Phase 3） | ✅ 完成，PC 測試通過 |
+| 單元測試 | **156 個** |
+| 車上整合測試（假 Aurora，`/cmd_vel` 導向模擬 topic） | **27 項全過** |
+
+### 🔴 車上整合測試抓到四個單元測試抓不到的 bug
+
+全部都在「注入假物件測不到」的 rospy 黏合層。這正是為什麼要在真機上跑。
+
+| # | 缺陷 | 後果 |
+|---|---|---|
+| 1 | ROS callback 只保存最新的 relocalization 狀態 | `RelocalizationSucceed` 只出現一則、數十毫秒後被 `None` 蓋掉，而輪詢間隔 200 ms → **永遠卡在 localizing**。facade 層小心處理了 edge-trigger，callback 層卻把它丟了 |
+| 2 | `start_leg` 阻塞整個換圖期間 | 真機換圖 60–80 秒無 keepalive → **正常換圖就會誤觸發 deadman** |
+| 3 | deadman 在正常 cancel 期間觸發 | safe-stop 要 2–5 秒，keepalive 排在後面。但處理中的請求本身就證明 agent 活著 |
+| 4 | listening socket 繼承 rospy 的 default timeout | `accept()` 週期性逾時 → **bridge 在閒置一段時間後自己退出** |
+
+另修：safe-stop 期間佔住連線槽，重啟的 agent 會被鎖在門外數秒。
+
+修正 1 的做法值得記下來：把 latch 抽成 `RelocalizationLatch`，放進**無 rospy 的模組**，
+就是為了讓那段安全關鍵邏輯能被單元測試涵蓋。**安全關鍵的東西不該住在測不到的層。**
+
+### 設計改進：閘門改成可驗證的事實
+
+原本 `start_leg` 在 mapping 未簽核時要靠 `GBM_UNAPPROVED_WHEELS_OFF` 這個**人的口頭保證**。
+現在多一條：`cmd_vel` 若沒指向底盤訂閱的 topic，bridge **物理上就開不動車**，而這件事
+它自己驗證得到，不需要保證。把安全旗標拿來當模擬開關用會讓那個旗標失去意義。
+
+### Phase 3 的關鍵決定：投影目前一律關閉
+
+`route` 送 `null`，直到 `calibration.json` 存在且 `status=approved`。
+理由見 §6：示意圖座標是像素，實體切分點只能實地量測。
+**投影一個沒人量過的數字，網站上的車就會停在錯的地方 —— 那比不顯示更糟。**
+
+### 仍待車上驗證
+
+USB 鏈路在 Phase 3 測試前中斷（Windows 端 `Remote NDIS` 介面消失，無 `10.0.11.x` 位址）。
+以下尚未在車上跑過：
+
+- telemetry 完整外送鏈（agent → bridge → control plane）
+- 🔴 **U3：STM32 指令逾時實驗**（需輪子架空、人在場、e-stop 在手）
+- Aurora 真硬體（`eth0` 仍 `NO-CARRIER`）—— 目前只驗證過協定層
 
 ## 12. 需要人類 / staging owner 提供
 
