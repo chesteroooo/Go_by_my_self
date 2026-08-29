@@ -18,6 +18,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "ros_bridge"))
 
+import time  # noqa: E402
+
 from aurora_facade import AuroraError, LegRegistry  # noqa: E402
 from bridge import WHEELS_OFF_ACK, RealBackend  # noqa: E402
 
@@ -54,19 +56,26 @@ class FakeFollower:
         return {"safeStop": True, "state": "safe_stopped"}
 
     def status(self):
-        return {"state": "moving", "legId": self.started[-1] if self.started else None,
+        return {"state": "moving" if self.started else "idle",
+                "legId": self.started[-1] if self.started else None,
                 "progress": 0.25, "lateralM": 0.08, "remainM": 100.0,
-                "running": True, "done": False, "outcome": None,
+                "running": bool(self.started), "done": False, "outcome": None,
                 "errorCode": None, "estop": False}
 
 
 class FakeAurora:
-    def __init__(self, registry, fails_with=None):
+    def __init__(self, registry, fails_with=None, prepare_delay_s=0.0):
         self.registry = registry
         self.fails_with = fails_with
+        self.prepare_delay_s = prepare_delay_s
+        self.prepared = []
+
+    def invalidate(self):
         self.prepared = []
 
     def prepare_leg(self, leg_id):
+        if self.prepare_delay_s:
+            time.sleep(self.prepare_delay_s)
         if self.fails_with:
             raise AuroraError(self.fails_with, "injected")
         self.prepared.append(leg_id)
@@ -92,11 +101,64 @@ def registry_with(status):
     return LegRegistry(path)
 
 
-def backend(mapping="unapproved", wheels_off=False, aurora_fails=None):
+def backend(mapping="unapproved", wheels_off=False, aurora_fails=None,
+            can_drive=True):
     registry = registry_with(mapping)
     follower = FakeFollower()
     aurora = FakeAurora(registry, fails_with=aurora_fails)
-    return RealBackend(FakeRos(), follower, aurora, wheels_off, log=QUIET), follower, aurora
+    return (RealBackend(FakeRos(), follower, aurora, wheels_off, log=QUIET,
+                        can_drive_real_vehicle=can_drive),
+            follower, aurora)
+
+
+def wait_prepared(instance, timeout=5.0):
+    """start_leg 非阻塞，等背景 prepare 結束。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        status = instance.status()
+        if status.get("phase") != "prepare" or status.get("done"):
+            return status
+        time.sleep(0.01)
+    return instance.status()
+
+
+class NonBlockingStart(unittest.TestCase):
+    """★ 換圖在真機要 60–80 秒，start_leg 不能把 socket 佔住那麼久。"""
+
+    def test_start_leg_returns_before_prepare_finishes(self):
+        instance, follower, _ = backend(wheels_off=True)
+        instance.aurora.prepare_delay_s = 1.0
+        began = time.time()
+        result = instance.start_leg("A_B")
+        elapsed = time.time() - began
+        self.assertTrue(result["accepted"])
+        self.assertLess(elapsed, 0.3,
+                        "start_leg must not block for the map load")
+        self.assertEqual(follower.started, [], "follower starts only after prepare")
+        status = instance.status()
+        self.assertTrue(status["running"])
+        self.assertFalse(status["done"])
+        self.assertEqual(status["phase"], "prepare")
+        wait_prepared(instance)
+        self.assertEqual(follower.started, ["A_B"])
+
+    def test_cancel_during_prepare_is_honoured(self):
+        instance, follower, _ = backend(wheels_off=True)
+        instance.aurora.prepare_delay_s = 0.6
+        instance.start_leg("A_B")
+        instance.cancel()
+        status = wait_prepared(instance)
+        self.assertEqual(follower.started, [],
+                         "cancel during the map load must stop before driving")
+        self.assertEqual(status["errorCode"], "COMMAND_CANCELLED_SAFE")
+
+    def test_second_start_while_preparing_is_refused(self):
+        instance, _, _ = backend(wheels_off=True)
+        instance.aurora.prepare_delay_s = 0.6
+        instance.start_leg("A_B")
+        second = instance.start_leg("B_C")
+        self.assertFalse(second["accepted"])
+        self.assertEqual(second["errorCode"], "LEG_ALREADY_RUNNING")
 
 
 class WheelsOffGate(unittest.TestCase):
@@ -113,11 +175,13 @@ class WheelsOffGate(unittest.TestCase):
     def test_wheels_off_acknowledgement_permits_the_leg(self):
         instance, follower, _ = backend(wheels_off=True)
         self.assertTrue(instance.start_leg("A_B")["accepted"])
+        wait_prepared(instance)
         self.assertEqual(follower.started, ["A_B"])
 
     def test_approved_mapping_permits_the_leg(self):
         instance, follower, _ = backend(mapping="approved")
         self.assertTrue(instance.start_leg("A_B")["accepted"])
+        wait_prepared(instance)
         self.assertEqual(follower.started, ["A_B"])
 
     def test_acknowledgement_string_is_exact(self):
@@ -125,6 +189,23 @@ class WheelsOffGate(unittest.TestCase):
         self.assertEqual(WHEELS_OFF_ACK, "i-confirm-wheels-are-off")
         for sloppy in ("true", "1", "yes", "I-CONFIRM-WHEELS-ARE-OFF", ""):
             self.assertNotEqual(sloppy, WHEELS_OFF_ACK)
+
+    def test_a_bridge_that_cannot_reach_the_base_needs_no_acknowledgement(self):
+        """
+        cmd_vel 沒指向底盤訂閱的 topic 時，這個 bridge 物理上就開不動車。
+        這是可驗證的事實，不需要拿 wheels-off 旗標來充當模擬開關。
+        """
+        instance, follower, _ = backend(can_drive=False)
+        self.assertTrue(instance.start_leg("A_B")["accepted"])
+        wait_prepared(instance)
+        self.assertEqual(follower.started, ["A_B"])
+        self.assertFalse(instance.health()["canDriveRealVehicle"])
+
+    def test_a_bridge_that_can_reach_the_base_still_needs_it(self):
+        instance, follower, _ = backend(can_drive=True)
+        self.assertFalse(instance.start_leg("A_B")["accepted"])
+        self.assertEqual(follower.started, [])
+        self.assertTrue(instance.health()["canDriveRealVehicle"])
 
     def test_health_reports_both_gate_states(self):
         instance, _, _ = backend(wheels_off=True)
@@ -137,17 +218,19 @@ class PreparationFailures(unittest.TestCase):
     def test_relocalization_failure_stops_before_the_follower(self):
         instance, follower, _ = backend(wheels_off=True,
                                         aurora_fails="RELOCALIZATION_FAILED")
-        result = instance.start_leg("A_B")
-        self.assertFalse(result["accepted"])
-        self.assertEqual(result["errorCode"], "RELOCALIZATION_FAILED")
+        self.assertTrue(instance.start_leg("A_B")["accepted"])
+        status = wait_prepared(instance)
+        self.assertEqual(status["errorCode"], "RELOCALIZATION_FAILED")
+        self.assertEqual(status["outcome"], "failed")
         self.assertEqual(follower.started, [],
                          "a failed relocalization must never reach the follower")
 
     def test_checksum_mismatch_stops_before_the_follower(self):
         instance, follower, _ = backend(wheels_off=True,
                                         aurora_fails="MAP_CHECKSUM_MISMATCH")
-        result = instance.start_leg("A_B")
-        self.assertEqual(result["errorCode"], "MAP_CHECKSUM_MISMATCH")
+        self.assertTrue(instance.start_leg("A_B")["accepted"])
+        status = wait_prepared(instance)
+        self.assertEqual(status["errorCode"], "MAP_CHECKSUM_MISMATCH")
         self.assertEqual(follower.started, [])
 
     def test_cancel_reaches_the_follower_regardless_of_gates(self):
@@ -161,6 +244,7 @@ class TelemetryShape(unittest.TestCase):
     def test_telemetry_carries_pose_and_voltage_but_no_percent(self):
         instance, _, _ = backend(wheels_off=True)
         instance.start_leg("A_B")
+        wait_prepared(instance)
         telemetry = instance.telemetry()
         self.assertEqual(telemetry["pose"]["frameId"], "aurora_map")
         self.assertEqual(telemetry["batteryVoltageV"], 23.7)

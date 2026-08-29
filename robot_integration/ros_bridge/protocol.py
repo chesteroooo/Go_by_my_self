@@ -117,6 +117,7 @@ class DeadmanWatchdog:
         self._lock = threading.Lock()
         self._last_seen = time.monotonic()
         self._tripped = False
+        self._in_flight = 0
         self._stop = threading.Event()
         self._thread = None
 
@@ -142,6 +143,24 @@ class DeadmanWatchdog:
         if not already:
             self._on_trigger(reason)
 
+    def begin_request(self) -> None:
+        """
+        ★ 正在處理 agent 的請求時不得觸發。
+
+        cancel 在真機要跑 2–5 秒（持續發零速 + odom 驗證），期間 keepalive
+        排在後面處理不到。若照樣計時，一次**正常**的 cancel 就會誤觸發 deadman。
+        但「正在執行 agent 送來的請求」本身就證明 agent 還活著 —— deadman
+        要偵測的是 agent 消失，不是它慢。
+        """
+        with self._lock:
+            self._in_flight += 1
+            self._last_seen = time.monotonic()
+
+    def end_request(self) -> None:
+        with self._lock:
+            self._in_flight = max(0, self._in_flight - 1)
+            self._last_seen = time.monotonic()
+
     def rearm(self) -> None:
         """agent 重新連上且明確重送指令後才可解除。"""
         with self._lock:
@@ -162,7 +181,8 @@ class DeadmanWatchdog:
             with self._lock:
                 idle = time.monotonic() - self._last_seen
                 already = self._tripped
-            if idle > self._timeout_s and not already:
+                busy = self._in_flight > 0
+            if idle > self._timeout_s and not already and not busy:
                 self.trip("keepalive timeout after %.1fs" % idle)
 
 

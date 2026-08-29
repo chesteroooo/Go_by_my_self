@@ -26,6 +26,7 @@ from aurora_facade import (  # noqa: E402
     AuroraError,
     AuroraFacade,
     LegRegistry,
+    RelocalizationLatch,
 )
 
 QUIET = lambda *args, **kwargs: None  # noqa: E731
@@ -163,6 +164,47 @@ class ShippedRegistry(unittest.TestCase):
         for leg_id in self.registry.legs:
             self.assertEqual(self.registry.map_path(leg_id).parent,
                              self.registry.map_directory)
+
+
+class Latch(unittest.TestCase):
+    """
+    ★ 車上整合測試實際踩到的 bug：Succeed 只出現一則，數十毫秒後被
+    RelocalizationNone 蓋掉，而輪詢間隔 200 ms —— 只存「最新值」就會錯過，
+    重定位永遠卡在 localizing。
+    """
+
+    def test_succeed_survives_being_overwritten_by_none(self):
+        latch = RelocalizationLatch()
+        latch.observe("RelocalizationNone")
+        latch.observe("RelocalizationSucceed")      # 唯一的一則
+        for _ in range(50):
+            latch.observe("RelocalizationNone")     # 後續不斷覆蓋
+        self.assertIn("Succeed", latch.read(),
+                      "the single Succeed must not be lost")
+
+    def test_failure_also_survives(self):
+        latch = RelocalizationLatch()
+        latch.observe("RelocalizationFailed")
+        latch.observe("RelocalizationNone")
+        self.assertIn("Failed", latch.read())
+
+    def test_reset_clears_the_previous_result(self):
+        latch = RelocalizationLatch()
+        latch.observe("RelocalizationSucceed")
+        latch.reset()
+        latch.observe("RelocalizationNone")
+        self.assertNotIn("Succeed", latch.read(),
+                         "a new attempt must not read the previous Succeed")
+
+    def test_non_terminal_status_is_still_visible_for_logging(self):
+        latch = RelocalizationLatch()
+        latch.observe("RelocalizationWorking")
+        self.assertEqual(latch.read(), "RelocalizationWorking")
+
+    def test_none_and_empty_are_tolerated(self):
+        latch = RelocalizationLatch()
+        latch.observe(None)
+        self.assertEqual(latch.read(), "")
 
 
 class MapChecksum(unittest.TestCase):

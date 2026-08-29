@@ -40,13 +40,19 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from aurora_facade import AuroraError, AuroraFacade, LegRegistry  # noqa: E402
+from aurora_facade import (  # noqa: E402
+    AuroraError,
+    AuroraFacade,
+    LegRegistry,
+    RelocalizationLatch,
+)
 from protocol import SOCKET_PATH  # noqa: E402
 from route_follower import RouteFollower  # noqa: E402
 from server import BridgeServer  # noqa: E402
 
 AURORA_NS = os.environ.get("AURORA_NS", "/slamware_ros_sdk_server_node")
-CMD_VEL_TOPIC = os.environ.get("CMD_VEL_TOPIC", "/cmd_vel")
+REAL_CMD_VEL = "/cmd_vel"          # 底盤驅動訂閱的那一個
+CMD_VEL_TOPIC = os.environ.get("CMD_VEL_TOPIC", REAL_CMD_VEL)
 ODOM_TOPIC = os.environ.get("ODOM_TOPIC", "/odom")
 VOLTAGE_TOPIC = os.environ.get("VOLTAGE_TOPIC", "/PowerVoltage")
 
@@ -72,7 +78,9 @@ class RosContext:
         self._speed = None
         self._speed_at = 0.0
         self._voltage = None
-        self._reloc_status = ""
+        # ★ Succeed 每次重定位只出現一則，數十毫秒後就被 None 蓋掉，
+        #   而輪詢間隔是 200 ms —— 必須 latch，否則會錯過。
+        self._reloc = RelocalizationLatch()
         self._system_status = ""
         self._connection = ""
 
@@ -114,8 +122,7 @@ class RosContext:
             self._voltage = float(message.data)
 
     def _on_reloc(self, message):
-        with self._lock:
-            self._reloc_status = str(getattr(message, "status", ""))
+        self._reloc.observe(getattr(message, "status", ""))
 
     # ------------------------------------------------------------ follower 介面
     def is_shutdown(self):
@@ -158,8 +165,11 @@ class RosContext:
         return self._reloc_sub is not None and self._reloc_sub.get_num_connections() > 0
 
     def get_relocalization_status(self):
-        with self._lock:
-            return self._reloc_status
+        return self._reloc.read()
+
+    def reset_relocalization_latch(self):
+        """新的重定位開始前清除，否則會讀到上一次的結果。"""
+        self._reloc.reset()
 
     def get_system_status(self):
         with self._lock:
@@ -233,37 +243,117 @@ class RosContext:
 class RealBackend:
     """BridgeServer 的 backend。組合 Aurora 準備與循跡執行。"""
 
-    def __init__(self, ros, follower, aurora, wheels_off_ack, log=print):
+    def __init__(self, ros, follower, aurora, wheels_off_ack, log=print,
+                 can_drive_real_vehicle=True):
         self.ros = ros
         self.follower = follower
         self.aurora = aurora
         self.wheels_off_ack = wheels_off_ack
+        # ★ 可驗證的事實，不是人的保證：
+        #   cmd_vel 沒有指向底盤訂閱的那個 topic 時，這個 bridge 物理上
+        #   就不可能驅動車輛，所以不需要 wheels-off 確認。
+        #   把安全旗標拿來當模擬開關用，會讓那個旗標失去意義。
+        self.can_drive_real_vehicle = can_drive_real_vehicle
         self.log = log
         self._prepare_lock = threading.Lock()
+        self._prepare_thread = None
+        self._prepare_phase = None      # None|preparing|localizing|failed
+        self._prepare_error = None
+        self._prepare_leg = None
+        self._prepare_cancelled = threading.Event()
+
+    def _may_start(self):
+        if not self.can_drive_real_vehicle:
+            return True
+        if self.aurora.registry.mapping_status == "approved":
+            return True
+        return self.wheels_off_ack
 
     def start_leg(self, leg_id):
-        if not self.wheels_off_ack and self.aurora.registry.mapping_status != "approved":
+        """
+        ★ 非阻塞。
+
+        換圖在真機要 60–80 秒，重定位再加數十秒。若在這裡同步做完，
+        socket 會被佔住整段時間 —— keepalive 送不出去，deadman 就會在
+        一次**正常**的換圖中誤觸發。所以 prepare 丟到背景，改用 status() 觀察。
+        """
+        if not self._may_start():
             return {"accepted": False, "errorCode": "PHYSICAL_MAPPING_UNAPPROVED",
                     "message": "A-D mapping is not signed off and wheels-off was not acknowledged"}
         with self._prepare_lock:
-            try:
-                self.aurora.prepare_leg(leg_id)
-            except AuroraError as error:
-                self.log("[bridge] prepare_leg failed: %s" % error.code)
-                return {"accepted": False, "errorCode": error.code}
-        return self.follower.start_leg(leg_id)
+            if self._prepare_thread is not None and self._prepare_thread.is_alive():
+                return {"accepted": False, "errorCode": "LEG_ALREADY_RUNNING"}
+            if self.follower.status()["running"]:
+                return {"accepted": False, "errorCode": "LEG_ALREADY_RUNNING"}
+            self._prepare_cancelled.clear()
+            self._prepare_phase = "preparing"
+            self._prepare_error = None
+            self._prepare_leg = leg_id
+            thread = threading.Thread(target=self._prepare_and_start, args=(leg_id,),
+                                      name="bridge-prepare", daemon=True)
+            self._prepare_thread = thread
+        thread.start()
+        return {"accepted": True, "legId": leg_id, "state": "preparing"}
+
+    def _prepare_and_start(self, leg_id):
+        try:
+            self.aurora.prepare_leg(leg_id)
+            if self._prepare_cancelled.is_set():
+                with self._prepare_lock:
+                    self._prepare_phase = "failed"
+                    self._prepare_error = "COMMAND_CANCELLED_SAFE"
+                return
+            self.follower.start_leg(leg_id)
+            with self._prepare_lock:
+                self._prepare_phase = None
+        except AuroraError as error:
+            self.log("[bridge] prepare_leg failed: %s" % error.code)
+            with self._prepare_lock:
+                self._prepare_phase = "failed"
+                self._prepare_error = error.code
+        except Exception as error:
+            self.log("[bridge] prepare_leg raised %r" % (error,))
+            with self._prepare_lock:
+                self._prepare_phase = "failed"
+                self._prepare_error = "PREPARE_FAILED"
 
     def cancel(self):
+        # prepare 期間的 cancel 也要生效 —— 換圖／重定位可能還要幾十秒
+        self._prepare_cancelled.set()
+        self.aurora.invalidate()
         return self.follower.request_cancel()
 
     def status(self):
+        with self._prepare_lock:
+            phase = self._prepare_phase
+            error_code = self._prepare_error
+            leg_id = self._prepare_leg
+            preparing = self._prepare_thread is not None and self._prepare_thread.is_alive()
+
+        if preparing:
+            aurora_status = self.aurora.status()
+            return {
+                "state": "localizing" if aurora_status.get("loadedLeg") else "preparing",
+                "legId": leg_id, "progress": 0.0, "lateralM": 0.0, "remainM": 0.0,
+                "running": True, "done": False, "outcome": None, "errorCode": None,
+                "estop": False, "phase": "prepare", "aurora": aurora_status,
+            }
+        if phase == "failed":
+            return {
+                "state": "fault", "legId": leg_id, "progress": 0.0, "lateralM": 0.0,
+                "remainM": 0.0, "running": False, "done": True, "outcome": "failed",
+                "errorCode": error_code, "estop": False, "phase": "prepare",
+                "aurora": self.aurora.status(),
+            }
         status = self.follower.status()
+        status["phase"] = "drive"
         status["aurora"] = self.aurora.status()
         return status
 
     def health(self):
         health = self.aurora.health()
         health["wheelsOffAcknowledged"] = bool(self.wheels_off_ack)
+        health["canDriveRealVehicle"] = self.can_drive_real_vehicle
         health["mappingStatus"] = self.aurora.registry.mapping_status
         health["speedFeedback"] = self.ros.get_speed() is not None
         return health
@@ -304,7 +394,7 @@ def main():
         os.path.abspath(__file__))), "legs.json"))
 
     wheels_off = os.environ.get("GBM_UNAPPROVED_WHEELS_OFF", "") == WHEELS_OFF_ACK
-    if registry.mapping_status != "approved" and not wheels_off:
+    if registry.mapping_status != "approved" and not wheels_off and CMD_VEL_TOPIC == REAL_CMD_VEL:
         log("[bridge] mapping is %r and wheels-off was NOT acknowledged; "
             "start_leg will be refused." % registry.mapping_status)
     if wheels_off:
@@ -333,7 +423,12 @@ def main():
         plan_loader=lambda leg_id: load_plan(str(registry.plan_path(leg_id))),
         log=log)
     aurora = AuroraFacade(ros, registry, log=log)
-    backend = RealBackend(ros, follower, aurora, wheels_off, log=log)
+    can_drive = CMD_VEL_TOPIC == REAL_CMD_VEL
+    if not can_drive:
+        log("[bridge] cmd_vel is %r, not %r — this bridge CANNOT drive the base."
+            % (CMD_VEL_TOPIC, REAL_CMD_VEL))
+    backend = RealBackend(ros, follower, aurora, wheels_off, log=log,
+                          can_drive_real_vehicle=can_drive)
 
     socket_path = os.environ.get("GBM_BRIDGE_SOCKET", SOCKET_PATH)
     # ★ 實機**絕不**接受 SIM_* 合成 leg —— 那沒有對應的 .stcm

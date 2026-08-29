@@ -24,6 +24,7 @@ import os
 import socket
 import stat
 import threading
+import time
 
 from protocol import (
     KEEPALIVE_INTERVAL_S,
@@ -53,6 +54,10 @@ class BridgeServer:
         self._connection_lock = threading.Lock()
         self._has_connection = False
         self._server = None
+        # agent 重啟後可能比 server 察覺舊連線 EOF 更快重連。
+        # 直接拒絕會把重啟的 agent 鎖在外面，所以先給舊連線一小段時間被回收。
+        # 這不違反「同時只有一個 agent」——寬限期間並沒有服務兩個。
+        self.reconnect_grace_s = 5.0
 
     # ------------------------------------------------------------ deadman
     def _on_deadman(self, reason: str) -> None:
@@ -108,6 +113,9 @@ class BridgeServer:
                 if not chunk:
                     raise ConnectionResetError("agent closed the socket")
                 for message in reader.feed(chunk):
+                    # 收到 frame 就代表 agent 活著；長時間的 cancel 期間
+                    # keepalive 排不進來，所以要在這裡明確標記「處理中」。
+                    self.watchdog.begin_request()
                     try:
                         response = self.handle_request(message)
                     except ProtocolError as error:
@@ -118,17 +126,22 @@ class BridgeServer:
                         response = {"id": message.get("id") if isinstance(message, dict) else None,
                                     "ok": False, "errorCode": "BRIDGE_BACKEND_FAILED",
                                     "message": type(error).__name__}
+                    finally:
+                        self.watchdog.end_request()
                     connection.sendall(encode_frame(response))
         except (ConnectionResetError, BrokenPipeError, OSError, ProtocolError) as error:
-            # ★ EOF / 連線錯誤 = agent 不見了，立即觸發，不等逾時。
+            # ★ 先放掉連線槽，再觸發 deadman。
+            #   safe-stop 要花數秒（持續發零速 + odom 驗證），期間連線槽若還被
+            #   佔著，重啟的 agent 就會被鎖在門外 —— 但連線在 recv 失敗那一刻
+            #   就已經死了，沒有理由繼續佔著它。
+            self._release_connection_slot()
             self.watchdog.trip("connection lost: %s" % type(error).__name__)
         finally:
             try:
                 connection.close()
             except OSError:
                 pass
-            with self._connection_lock:
-                self._has_connection = False
+            self._release_connection_slot()
 
     # ------------------------------------------------------------ lifecycle
     def start(self) -> None:
@@ -138,6 +151,11 @@ class BridgeServer:
         if os.path.exists(self.socket_path):
             os.unlink(self.socket_path)
         self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        # ★ rospy 會設 socket.setdefaulttimeout()，新建的 socket 會繼承它。
+        #   listening socket 若帶著 timeout，accept() 會週期性丟 socket.timeout，
+        #   整個 bridge 就在「一段時間沒有新連線」之後自己退出 —— 車端服務
+        #   絕不能這樣消失。明確設回阻塞。
+        self._server.settimeout(None)
         self._server.bind(self.socket_path)
         os.chmod(self.socket_path, SOCKET_MODE)
         self._server.listen(4)
@@ -151,20 +169,41 @@ class BridgeServer:
 
     def serve_forever(self) -> None:
         while True:
-            connection, _ = self._server.accept()
+            try:
+                connection, _ = self._server.accept()
+            except socket.timeout:
+                continue          # 縱深防禦：即使 timeout 仍不得結束服務
+            except OSError:
+                if self._server is None:
+                    return
+                raise
             uid = peer_uid(connection)
             if self.allowed_uids is not None and uid not in self.allowed_uids:
                 self.log("[bridge] rejected peer uid=%r (not in allow-list)" % (uid,))
                 connection.close()
                 continue
-            with self._connection_lock:
-                if self._has_connection:
-                    self.log("[bridge] rejected second concurrent agent")
-                    connection.close()
-                    continue
-                self._has_connection = True
+            if not self._claim_connection_slot():
+                self.log("[bridge] rejected second concurrent agent")
+                connection.close()
+                continue
             threading.Thread(target=self._serve_connection, args=(connection,),
                              name="bridge-conn", daemon=True).start()
+
+    def _release_connection_slot(self) -> None:
+        """Idempotent —— 連線死亡路徑與 finally 都會呼叫。"""
+        with self._connection_lock:
+            self._has_connection = False
+
+    def _claim_connection_slot(self) -> bool:
+        deadline = time.monotonic() + self.reconnect_grace_s
+        while True:
+            with self._connection_lock:
+                if not self._has_connection:
+                    self._has_connection = True
+                    return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
 
     def close(self) -> None:
         self.watchdog.stop()

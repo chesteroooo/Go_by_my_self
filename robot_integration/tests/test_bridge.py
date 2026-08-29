@@ -170,6 +170,41 @@ class Deadman(unittest.TestCase):
         self.assertFalse(fixture.server.watchdog.tripped, "cancel must clear the latch")
 
 
+class WatchdogDuringLongRequests(unittest.TestCase):
+    """★ 一次正常的 cancel 要花數秒，不該被誤判成 agent 失聯。"""
+
+    def test_a_slow_request_does_not_trip_the_deadman(self):
+        fixture = BridgeFixture(leg_duration_s=30.0, deadman_timeout_s=0.5)
+        self.addCleanup(fixture.close)
+        client = fixture.client(keepalive=False)      # 刻意不送 keepalive
+        self.addCleanup(client.close)
+
+        original_cancel = fixture.backend.cancel
+
+        def slow_cancel():
+            time.sleep(2.0)                           # 遠超過 0.5s 的 deadman 逾時
+            return original_cancel()
+        fixture.backend.cancel = slow_cancel
+
+        client.request("start_leg", legId="A_B")
+        self.assertTrue(client.request("cancel")["ok"])
+        self.assertFalse(fixture.server.watchdog.tripped,
+                         "an in-flight request proves the agent is alive")
+
+    def test_the_deadman_still_trips_when_the_agent_goes_quiet(self):
+        """busy 豁免不能把 deadman 整個關掉。"""
+        fixture = BridgeFixture(leg_duration_s=30.0, deadman_timeout_s=0.4)
+        self.addCleanup(fixture.close)
+        client = fixture.client(keepalive=False)
+        self.addCleanup(client.close)
+        client.request("start_leg", legId="A_B")
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not fixture.server.watchdog.tripped:
+            time.sleep(0.05)
+        self.assertTrue(fixture.server.watchdog.tripped)
+
+
 class CancelConcurrency(unittest.TestCase):
     """★ 測試矩陣 #12：CANCEL 必須能在長時間 DISPATCH 執行中被接收。"""
 
@@ -247,7 +282,9 @@ class ConnectionPolicy(unittest.TestCase):
         self.assertTrue(first.request("status")["ok"])
 
         second = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        second.settimeout(3.0)
+        # 必須大於 reconnect grace —— 第一個 agent 還活著，第二個要等寬限期
+        # 走完才會被拒絕。慢一點沒關係，重點是它終究被拒絕。
+        second.settimeout(fixture.server.reconnect_grace_s + 5.0)
         second.connect(fixture.socket_path)
         self.addCleanup(second.close)
         # 被丟棄時，對端看到 EOF 或 ECONNRESET 都算正確 —— 兩者都是「連線沒被服務」。
@@ -256,6 +293,94 @@ class ConnectionPolicy(unittest.TestCase):
             self.assertEqual(second.recv(4096), b"", "second agent must be dropped")
         except (ConnectionResetError, BrokenPipeError):
             pass
+
+
+class ListeningSocket(unittest.TestCase):
+    """★ 車上實測踩到：rospy 設了 default socket timeout，listening socket
+    繼承後 accept() 週期性逾時，整個 bridge 就自己退出了。"""
+
+    def test_listening_socket_is_blocking_even_with_a_default_timeout(self):
+        previous = socket.getdefaulttimeout()
+        socket.setdefaulttimeout(0.5)          # 模擬 rospy 的行為
+        try:
+            fixture = BridgeFixture(deadman_timeout_s=30.0)
+            self.addCleanup(fixture.close)
+            self.assertIsNone(fixture.server._server.gettimeout(),
+                              "listening socket must not inherit a timeout")
+            # 靜置超過 default timeout，server 必須還活著
+            time.sleep(1.5)
+            client = fixture.client(keepalive=False)
+            self.addCleanup(client.close)
+            self.assertTrue(client.request("status")["ok"],
+                            "the bridge must survive an idle period")
+        finally:
+            socket.setdefaulttimeout(previous)
+
+
+class Reconnect(unittest.TestCase):
+    """agent 重啟後會立刻重連；比 server 察覺 EOF 更快是常態，不是例外。"""
+
+    def test_immediate_reconnect_is_accepted(self):
+        fixture = BridgeFixture(deadman_timeout_s=30.0)
+        self.addCleanup(fixture.close)
+        first = fixture.client(keepalive=False)
+        self.assertTrue(first.request("status")["ok"])
+        first.close()
+
+        # 不睡 —— 刻意在 server 可能還沒回收舊連線時就重連
+        second = fixture.client(keepalive=False)
+        self.addCleanup(second.close)
+        self.assertTrue(second.request("status")["ok"],
+                        "a restarted agent must not be locked out")
+
+    def test_reconnect_is_not_blocked_by_a_slow_safe_stop(self):
+        """
+        ★ 連線槽必須在 safe-stop 之前放掉。
+        safe-stop 會花數秒；若在那期間仍佔著槽，重啟的 agent 就被鎖在門外。
+        """
+        fixture = BridgeFixture(leg_duration_s=30.0, deadman_timeout_s=30.0)
+        self.addCleanup(fixture.close)
+
+        slow = threading.Event()
+        original_cancel = fixture.backend.cancel
+
+        def slow_cancel():
+            slow.wait(3.0)            # 模擬耗時的 safe-stop
+            return original_cancel()
+        fixture.backend.cancel = slow_cancel
+
+        first = fixture.client(keepalive=False)
+        first.request("start_leg", legId="A_B")
+        first.close()
+
+        # safe-stop 還在進行中就重連
+        began = time.monotonic()
+        second = fixture.client(keepalive=False)
+        self.addCleanup(second.close)
+        elapsed = time.monotonic() - began
+        self.assertTrue(second.request("status")["ok"])
+        self.assertLess(elapsed, 2.5,
+                        "reconnect must not wait for safe-stop to finish")
+        slow.set()
+
+    def test_reconnect_still_sees_the_deadman_latch(self):
+        """重連被接受，但 latch 仍在 —— 必須明確 cancel 才能再啟動 leg。"""
+        fixture = BridgeFixture(leg_duration_s=30.0, deadman_timeout_s=30.0)
+        self.addCleanup(fixture.close)
+        first = fixture.client(keepalive=False)
+        first.request("start_leg", legId="A_B")
+        first.close()                       # EOF → deadman trip
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not fixture.server.watchdog.tripped:
+            time.sleep(0.05)
+
+        second = fixture.client(keepalive=False)
+        self.addCleanup(second.close)
+        refused = second.request("start_leg", legId="A_B")
+        self.assertEqual(refused["errorCode"], "BRIDGE_DEADMAN_TRIPPED")
+        self.assertTrue(second.request("cancel")["ok"])
+        self.assertFalse(fixture.server.watchdog.tripped)
 
 
 class MockNamingDiscipline(unittest.TestCase):

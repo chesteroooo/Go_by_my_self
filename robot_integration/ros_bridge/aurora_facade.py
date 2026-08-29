@@ -50,6 +50,43 @@ MAP_LOAD_TIMEOUT_S = 240.0
 FAILURE_KEYWORDS = ("Fail", "Cancel", "Abort")
 
 
+class RelocalizationLatch:
+    """
+    ★ 這段邏輯本來寫在 rospy callback 裡，而那一層單元測試碰不到 ——
+      結果就在車上的整合測試踩到了：`RelocalizationSucceed` 只出現一則，
+      數十毫秒後被 `RelocalizationNone` 蓋掉，而輪詢間隔是 200 ms，
+      於是那唯一一則被錯過，重定位永遠卡在 localizing。
+
+    所以終局狀態必須 latch 住，直到下一次重定位開始前才清除。
+    抽出來成為獨立類別，就是為了讓它能被測。
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._latest = ""
+        self._terminal = ""
+
+    def observe(self, status: object) -> None:
+        status = "" if status is None else str(status)
+        with self._lock:
+            self._latest = status
+            if is_terminal_status(status):
+                self._terminal = status
+
+    def read(self) -> str:
+        with self._lock:
+            return self._terminal or self._latest
+
+    def reset(self) -> None:
+        with self._lock:
+            self._terminal = ""
+
+
+def is_terminal_status(status: object) -> bool:
+    status = "" if status is None else str(status)
+    return "Succeed" in status or any(k in status for k in FAILURE_KEYWORDS)
+
+
 class AuroraError(Exception):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -193,7 +230,11 @@ class AuroraFacade:
         if start_pose is None:
             raise AuroraError("POSE_UNAVAILABLE", "no pose published; is the Aurora node up?")
 
-        # 3) 清掉殘留請求，否則新請求會被直接回絕
+        # 3) 清掉殘留請求與上一次的結果 latch，否則新請求會被回絕、
+        #    或讀到上一輪的 Succeed
+        reset = getattr(self.ros, "reset_relocalization_latch", None)
+        if reset is not None:
+            reset()
         self.ros.cancel_relocalization()
         self.ros.sleep(CANCEL_SETTLE_S)
 
