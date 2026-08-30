@@ -5,6 +5,7 @@ source of truth，本目錄 **pin** 它的完整 commit SHA（見 [`PINNED_CONTR
 
 | 文件 | 內容 |
 |---|---|
+| [`STATUS.md`](STATUS.md) | **★ 進度總覽 —— 先看這份** |
 | [`ROBOT_INVENTORY.md`](ROBOT_INVENTORY.md) | 環境盤點、30 題 questionnaire、GO/NO-GO |
 | [`INTEGRATION_PLAN.md`](INTEGRATION_PLAN.md) | Phase 1–6 計畫（v2，已套用審查修正） |
 | [`PLAN_REVIEW.md`](PLAN_REVIEW.md) | Engineering / Security / DX / Safety 四輪審查 |
@@ -18,7 +19,7 @@ source of truth，本目錄 **pin** 它的完整 commit SHA（見 [`PINNED_CONTR
 - Phase 2：Aurora/ROS adapter — 完成，**已在車上以假 Aurora 驗證協定層（27 項全過）**
 - Phase 3：telemetry + route projection — 完成，PC 測試通過，車上驗證待鏈路恢復
 
-單元測試 **156 個**。車上整合測試抓到四個單元測試抓不到的 bug，都已修正
+單元測試 **159 個**。車上整合測試抓到四個單元測試抓不到的 bug，都已修正
 （詳見 `INTEGRATION_PLAN.md` §11.2）。
 
 **兩道獨立閘門，都要處理才可能讓真車動**：
@@ -76,7 +77,7 @@ robot_integration/
 │   ├── fake_aurora_node.py     假 Aurora，用於無硬體時測 rospy 層
 │   ├── fake_control_plane.py   假 robot-api，用於無 staging 時測外送鏈
 │   └── bridge_smoke.py         對執行中的 bridge 跑情境測試
-├── tests/                      156 個測試，全部不連車
+├── tests/                      159 個測試，全部不連車
 ├── verify_contract.py          vendored contract 漂移檢查
 └── Makefile
 ```
@@ -87,7 +88,7 @@ robot_integration/
 make doctor                  # 檢查兩個 Python
 make verify-contract         # vendored contract 未漂移（本地雜湊）
 make verify-contract-remote  # 另外比對 GitHub 上的 pinned commit（需網路）
-make test                    # 89 個測試（含 contract 驗證）
+make test                    # 159 個測試（含 contract 驗證）
 ```
 
 `bridge.py` 需要 rospy，只能在車上跑，因此不在 `make test` 的範圍內；
