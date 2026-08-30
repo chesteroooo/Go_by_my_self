@@ -129,7 +129,9 @@
 
 ## 7. 下一步
 
-**不需要任何人配合就能做的**：無。程式面 Phase 1–3 已到可做的邊界。
+詳見 [`NEXT_STEPS.md`](NEXT_STEPS.md)。
+
+**不需要車就能做的**：部署 demo 網站（已驗證可行）、解 U0 外網、推進三項簽核、建 staging Supabase。
 
 **接上 Aurora 之後可以做**（不需移動車輛）：
 以真硬體重跑 bridge smoke，量測真實的換圖耗時與重定位成功率 —— 這會驗證目前只在協定層測過的部分。
@@ -148,6 +150,7 @@ U3 實驗（發非零 `/cmd_vel` 後停止發布，看輪子是否自停）。
 | 文件 | 內容 |
 |---|---|
 | [`README.md`](README.md) | 目錄結構、常用指令、紀律 |
+| [`NEXT_STEPS.md`](NEXT_STEPS.md) | 車不在時可以做什麼、網站能不能部署 |
 | [`ROBOT_INVENTORY.md`](ROBOT_INVENTORY.md) | 環境盤點、30 題 questionnaire、八段 checksum、實測記錄 |
 | [`INTEGRATION_PLAN.md`](INTEGRATION_PLAN.md) | Phase 1–6 計畫、資料流、測試矩陣、GO/NO-GO |
 | [`PLAN_REVIEW.md`](PLAN_REVIEW.md) | Engineering / Security / DX / Safety 四輪審查 |
