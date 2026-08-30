@@ -38,31 +38,79 @@ session storage，**不連 Supabase、不發真實通知、不控制真車**。
 dist-demo/index.html    _headers    health.json    assets/
 ```
 
-### 1.2 部署步驟
+### 1.2 先釐清：網站已經是獨立的 repo
+
+不需要再拆分。
+
+| | 路徑 | Repo | 可見性 |
+|---|---|---|---|
+| 自走車 | `my_bot/Go_by_my_self-main` | `chesteroooo/Go_by_my_self` | private |
+| 網站 | `my_bot/go-by-myself-website` | `ericchen2023/go-by-myself-website` | public |
+
+兩個是平行目錄，不是巢狀。自走車 repo **追蹤 0 個網站檔案**——
+`robot_integration/` 只 pin 了網站的 commit SHA 並 vendor 了幾個 contract JSON
+（見 [`PINNED_CONTRACT.md`](PINNED_CONTRACT.md)），沒有網站程式碼。
+
+### 1.3 部署步驟（Vercel）
 
 repo 已有 `vercel.json`（SPA rewrite + CSP/HSTS 標頭），但**尚未 link 專案**
 （沒有 `.vercel/`），CI 也**沒有部署步驟**（四個 job 全是測試）。
+所以部署需要你的 Vercel 帳號。
 
-所以部署需要你的帳號，我做不了。步驟：
+#### 方式 A：接 GitHub（建議）
+
+在 <https://vercel.com/new> 匯入 `ericchen2023/go-by-myself-website`，設定：
+
+| 欄位 | 值 | 為什麼 |
+|---|---|---|
+| Framework Preset | **Vite** | |
+| Install Command | `npm ci` | 用 lockfile，與 CI 一致 |
+| Build Command | `npm run build:demo` | 明寫，不要用預設的 `npm run build` |
+| Output Directory | **`dist-demo`** | ⚠ 預設是 `dist`，**一定要改**，否則會找不到產出 |
+| Environment Variables | **全部留空** | demo 不需要任何變數 |
+| Node.js Version | 22 或以上 | `package.json` 的 `engines` 是 `>=22 <25`，`.nvmrc` 寫 24 |
+
+`Build Command` 那格特別要注意：`package.json` 裡 `"build"` 其實就指向 `build:demo`，
+但**明寫出來**比較保險——之後若有人改了 `build` 的定義，才不會默默部署到別的 artifact。
+
+接好之後每次 push 到 `main` 會自動部署，PR 會有 preview。
+`main` 有 branch protection 與四個 required checks，所以自動部署是安全的。
+
+#### 方式 B：CLI 一次性
 
 ```bash
 cd go-by-myself-website
 npm ci
-npm run build:demo          # 產出 dist-demo/
+npm run build:demo
+npx vercel deploy dist-demo --prod    # 需登入
 ```
 
-然後任選一種：
+適合只想先看到畫面、不想接 GitHub 的情況。
 
-| 方式 | 說明 |
-|---|---|
-| **Vercel** | `npx vercel --prod dist-demo`（需登入）。`vercel.json` 的標頭會生效 |
-| **GitHub Pages** | 把 `dist-demo/` 推到 `gh-pages`。⚠ Pages **不套用 `_headers`**，CSP 會失效 |
-| **Cloudflare Pages / Netlify** | 直接吃 `dist-demo/_headers`，標頭會生效 |
+#### 🔴 一定要用「獨立的 Vercel 專案」，不是只換 hostname
 
-**建議 Vercel 或 Cloudflare Pages** —— 它們會套用安全標頭。GitHub Pages 雖然最省事，
-但 CSP 不生效，對一個公開的學生專題網站來說不理想。
+`docs/DEPLOYMENT.md` 要求 demo 與 production 環境隔離。**用同一個 Vercel 專案很危險**：
+之後若在該專案加上 production 的 Supabase 變數，**preview deployment 會繼承那些變數**，
+等於把 production 憑證放進一個公開 PR 的預覽站。
 
-### 1.3 正式模式（production）—— ❌ 還不行
+該文件也明列：「Preview deployments 不得收到 production Supabase URL、secret、
+OAuth/provider 或 robot credentials。」
+
+→ demo 開一個專案（零變數），未來 production 另開一個。
+
+### 1.4 其他託管選項
+
+| 方式 | 安全標頭 | 備註 |
+|---|---|---|
+| **Vercel** | ✅ 走 `vercel.json` | 建議 |
+| **Cloudflare Pages / Netlify** | ✅ 走 `dist-demo/_headers` | 也可以 |
+| **GitHub Pages** | ❌ **兩種都不套用** | CSP、HSTS、`X-Frame-Options` 全部失效 |
+
+repo 同時有 `vercel.json`（Vercel 用）與 `_headers`（Cloudflare/Netlify 用），
+所以前兩種都能拿到標頭。GitHub Pages 最省事但拿不到任何標頭，
+對一個公開的學生專題網站不理想。
+
+### 1.5 正式模式（production）—— ❌ 還不行
 
 `npm run build:production` 建得起來，但**跑不動**，因為它需要：
 
@@ -75,8 +123,7 @@ npm run build:demo          # 產出 dist-demo/
 而且就算補齊，**公開站也不該顯示車輛位置**——`route` 目前一律 `null`（校正未簽核），
 `capabilityEnabled=false`，所以不會有任何真實的車在動。
 
-⚠ **部署 demo 時務必用獨立 hostname**，不要和未來的正式站共用。
-`docs/DEPLOYMENT.md` 明列這一條：Demo 需獨立 hostname/artifact，zero-secret，不連 production URL。
+見 §1.3 的環境隔離警告——demo 與 production 必須是**不同的 Vercel 專案**。
 
 ---
 
@@ -143,7 +190,7 @@ mid-DISPATCH 靜默重連是錯的（bridge 重啟後 leg 狀態和 deadman latc
 
 ## 4. 建議的下一步
 
-**現在就做**：部署 demo 網站（第 1.2 節）。
+**現在就做**：部署 demo 網站（§1.3）。
 
 **同時去談**：U0 車輛外網、U2 實體 e-stop、U8 A–D mapping。
 這三項都不需要車在現場，而且都是後面所有階段的前置。
