@@ -133,8 +133,9 @@ repo 同時有 `vercel.json`（Vercel 用）與 `_headers`（Cloudflare/Netlify 
 
 ### 優先度高
 
-**A. 部署 demo 網站**（上面第 1 節）
-成果展要用，零風險，現在就能做。
+**A. ~~部署 demo 網站~~ ✅ 已完成（2026-08-31）**
+<https://go-by-myself-website.vercel.app/> —— 實測安全標頭生效、bundle 內 supabase 0 次、
+與本機 demo build 位元組相同。
 
 **B. 解 U0：車輛外網**
 不需要車在現場也能推進——這是找電信/網路的事：
@@ -152,9 +153,9 @@ repo 同時有 `vercel.json`（Vercel 用）與 `_headers`（Cloudflare/Netlify 
 
 **U2 和 U11 是最硬的兩個。** 程式做得再完整，這兩項沒解決就不能讓車動。
 
-**D. staging Supabase**
-staging owner 可以先把環境建起來（建 project、套 migrations、部署 `robot-api`、
-發 scoped token），不需要車。建好之後車端只要填四個環境變數就能接。
+**D. staging Supabase** ← 現在最有價值的一件事
+步驟見 [`SUPABASE_SETUP.md`](SUPABASE_SETUP.md)。不需要車。
+這是網站↔Supabase↔車這條**從未被真實流量碰過**的邊界第一次被測到。
 
 ### 優先度中
 

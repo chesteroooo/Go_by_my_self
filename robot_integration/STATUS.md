@@ -151,6 +151,7 @@ U3 實驗（發非零 `/cmd_vel` 後停止發布，看輪子是否自停）。
 |---|---|
 | [`README.md`](README.md) | 目錄結構、常用指令、紀律 |
 | [`NEXT_STEPS.md`](NEXT_STEPS.md) | 車不在時可以做什麼、網站能不能部署 |
+| [`SUPABASE_SETUP.md`](SUPABASE_SETUP.md) | 網站 ↔ Supabase 連接步驟（Phase 4 前半） |
 | [`ROBOT_INVENTORY.md`](ROBOT_INVENTORY.md) | 環境盤點、30 題 questionnaire、八段 checksum、實測記錄 |
 | [`INTEGRATION_PLAN.md`](INTEGRATION_PLAN.md) | Phase 1–6 計畫、資料流、測試矩陣、GO/NO-GO |
 | [`PLAN_REVIEW.md`](PLAN_REVIEW.md) | Engineering / Security / DX / Safety 四輪審查 |

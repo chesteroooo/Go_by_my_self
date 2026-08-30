@@ -7,6 +7,7 @@ source of truth，本目錄 **pin** 它的完整 commit SHA（見 [`PINNED_CONTR
 |---|---|
 | [`STATUS.md`](STATUS.md) | **★ 進度總覽 —— 先看這份** |
 | [`NEXT_STEPS.md`](NEXT_STEPS.md) | 車不在時可以做什麼、網站能不能部署 |
+| [`SUPABASE_SETUP.md`](SUPABASE_SETUP.md) | 網站 ↔ Supabase 連接步驟（Phase 4 前半） |
 | [`ROBOT_INVENTORY.md`](ROBOT_INVENTORY.md) | 環境盤點、30 題 questionnaire、GO/NO-GO |
 | [`INTEGRATION_PLAN.md`](INTEGRATION_PLAN.md) | Phase 1–6 計畫（v2，已套用審查修正） |
 | [`PLAN_REVIEW.md`](PLAN_REVIEW.md) | Engineering / Security / DX / Safety 四輪審查 |
