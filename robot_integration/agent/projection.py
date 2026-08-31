@@ -5,15 +5,24 @@ projection.py — 實體 leg 進度 → 示意圖 segmentId + progress
 
 ★ 為什麼需要校正資料（審查 E-4）
 
-  `route-graph.v4.json` 的座標是 **viewBox 1000×650 的示意圖**，邊長是畫面
-  像素，與實體公尺**沒有任何換算關係**。所以「A→B 這 164.7 m 對應到哪幾條
-  示意邊、切分點落在第幾公尺」，示意圖本身完全不知道。
+  v4 時代的示意圖座標是憑空畫的，邊長是畫面像素，與實體公尺沒有換算關係，
+  所以切分點只能實地量測、由 owner 簽核，簽核前一律送 `route: null`。
 
-  用像素比例分配，marker 的移動速度就會與真實進度脫節。因此切分點是
-  交接文件 §7 明列的 **calibration 資料**：必須實地量測、記錄誤差、由 owner
-  簽核。**簽核前一律不投影**，telemetry 的 `route` 送 `null`。
+  **v5 起這個前提改變了**：示意圖就是實測道路中心線
+  （`routes_site/pass_spine.csv`，八段示教路線共用）等比例縮放的結果，
+  所以示意邊的弧長與實體弧長是同一條曲線的兩種尺度。切分點不再需要另外量，
+  直接由那條中心線推得（見 `calibration.json` 的 `source` 欄位）。
 
-  這不是保守，是誠實：投影出一個沒人量過的數字，網站上的車就會停在錯的地方。
+  閘門本身保留：`status` 不是 `approved` 就不投影。它現在把關的是
+  「這份校正是否對應當前的 route graph」，而不是「有沒有人下去量過」。
+
+  ★ 這個閘門只管**畫車**。實車行駛的授權完全另外一套（manifest 的
+  `capabilityEnabled` 與資料庫的 `route_validation_enabled`），本模組碰不到。
+
+★ 合成 leg 不需要校正
+
+  網站的模擬流程送的是 `SIM_<FROM>_<TO>`，那是純示意圖上的路線，沒有對應的
+  實體地圖，也就沒有東西可量。這種 leg 直接依示意邊的弧長分配進度。
 
 ★ 幾何不在這裡重算
 
@@ -27,6 +36,7 @@ import json
 from pathlib import Path
 
 CALIBRATION_STATUS_APPROVED = "approved"
+SYNTHETIC_LEG_PREFIX = "SIM_"
 
 
 class ProjectionUnavailable(Exception):
@@ -60,18 +70,23 @@ class SegmentProjector:
     `fromProgress`/`toProgress` 是**實體弧長**的比例，不是示意圖長度的比例。
     """
 
-    def __init__(self, calibration: dict | None, route_version: str, route_checksum: str) -> None:
+    def __init__(self, calibration: dict | None, route_version: str, route_checksum: str,
+                 route_graph: dict | None = None) -> None:
         self.calibration = calibration or {}
         self.route_version = route_version
         self.route_checksum = route_checksum
+        # 合成 leg 用得到；實體 leg 完全不看它。明確注入而不在模組內 import，
+        # 這樣測試不必把 vendor/ 掛進 sys.path。
+        self.route_graph = route_graph or {}
 
     # ------------------------------------------------------------ 建構
     @classmethod
-    def from_path(cls, path, route_version: str, route_checksum: str) -> "SegmentProjector":
+    def from_path(cls, path, route_version: str, route_checksum: str,
+                  route_graph: dict | None = None) -> "SegmentProjector":
         path = Path(path)
         if not path.exists():
-            return cls(None, route_version, route_checksum)
-        return cls(json.loads(path.read_text(encoding="utf-8")), route_version, route_checksum)
+            return cls(None, route_version, route_checksum, route_graph)
+        return cls(json.loads(path.read_text(encoding="utf-8")), route_version, route_checksum, route_graph)
 
     # ------------------------------------------------------------ 狀態
     @property
@@ -85,6 +100,76 @@ class SegmentProjector:
             "legs": sorted(self.calibration.get("legs", {})),
         }
 
+    # ------------------------------------------------------- 合成 leg
+    def _edge_lengths(self) -> dict:
+        """示意邊的折線長度。v5 的邊帶形狀點，弦長會低估。"""
+        nodes = {n["id"]: n for n in self.route_graph.get("nodes", [])}
+        lengths = {}
+        for edge in self.route_graph.get("edges", []):
+            a, b = nodes.get(edge["fromNodeId"]), nodes.get(edge["toNodeId"])
+            if not a or not b:
+                continue
+            points = [(a["x"], a["y"])] + [tuple(p) for p in edge.get("points", [])] + [(b["x"], b["y"])]
+            total = 0.0
+            for i in range(1, len(points)):
+                total += ((points[i][0] - points[i - 1][0]) ** 2
+                          + (points[i][1] - points[i - 1][1]) ** 2) ** 0.5
+            lengths[edge["id"]] = total
+        return lengths
+
+    def _synthetic_path(self, from_code: str, to_code: str):
+        """示意圖上 from→to 的邊序列，附帶是否與該邊的正向同向。"""
+        adjacency = {}
+        for edge in self.route_graph.get("edges", []):
+            adjacency.setdefault(edge["fromNodeId"], []).append((edge["toNodeId"], edge["id"], True))
+            adjacency.setdefault(edge["toNodeId"], []).append((edge["fromNodeId"], edge["id"], False))
+        queue, seen = [(from_code, [])], {from_code}
+        while queue:
+            node, path = queue.pop(0)
+            if node == to_code:
+                return path
+            for nxt, edge_id, forward in adjacency.get(node, []):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    queue.append((nxt, path + [(edge_id, forward)]))
+        return []
+
+    def _project_synthetic(self, leg_id: str, leg_progress: float, allowed_segment_ids=None) -> dict:
+        """
+        `SIM_<FROM>_<TO>` 完全定義在示意圖上，沒有對應的實體地圖，
+        因此不需要、也不可能有校正資料。進度依示意邊的弧長分配。
+        """
+        if not self.route_graph:
+            raise ProjectionUnavailable("ROUTE_GRAPH_UNAVAILABLE",
+                                        "synthetic legs need the pinned route graph")
+        parts = str(leg_id).split("_")
+        if len(parts) != 3:
+            raise ProjectionUnavailable("LEG_ID_INVALID", "cannot read stops from %r" % leg_id)
+        path = self._synthetic_path(parts[1], parts[2])
+        if not path:
+            raise ProjectionUnavailable("ROUTE_SEGMENT_NOT_ALLOWED",
+                                        "no schematic path for %r" % leg_id)
+        lengths = self._edge_lengths()
+        total = sum(lengths.get(edge_id, 0.0) for edge_id, _ in path)
+        if total <= 0:
+            raise ProjectionUnavailable("CALIBRATION_INVALID", "schematic path has no length")
+
+        clamped = max(0.0, min(1.0, float(leg_progress)))
+        travelled = clamped * total
+        walked = 0.0
+        for index, (edge_id, forward) in enumerate(path):
+            span = lengths.get(edge_id, 0.0)
+            if walked + span >= travelled or index == len(path) - 1:
+                if allowed_segment_ids is not None and edge_id not in allowed_segment_ids:
+                    raise ProjectionUnavailable(
+                        "ROUTE_SEGMENT_NOT_ALLOWED",
+                        "segment %r is not allowed on leg %r" % (edge_id, leg_id))
+                local = 0.0 if span <= 0 else max(0.0, min(1.0, (travelled - walked) / span))
+                return {"segmentId": edge_id,
+                        "progress": round(local if forward else 1.0 - local, 4)}
+            walked += span
+        raise ProjectionUnavailable("CALIBRATION_INCOMPLETE", "synthetic path does not cover progress")
+
     # ------------------------------------------------------------ 投影
     def project(self, leg_id: str, leg_progress: float, allowed_segment_ids=None) -> dict:
         """
@@ -92,6 +177,12 @@ class SegmentProjector:
 
         任何一項不成立就丟 ProjectionUnavailable —— 呼叫端送 `route: null`。
         """
+        if not isinstance(leg_progress, (int, float)) or leg_progress != leg_progress:
+            raise ProjectionUnavailable("PROGRESS_INVALID", "leg progress is not a number")
+
+        if str(leg_id).startswith(SYNTHETIC_LEG_PREFIX):
+            return self._project_synthetic(leg_id, leg_progress, allowed_segment_ids)
+
         if not self.approved:
             raise ProjectionUnavailable(
                 "CALIBRATION_UNAPPROVED",
@@ -109,8 +200,6 @@ class SegmentProjector:
             raise ProjectionUnavailable("LEG_NOT_CALIBRATED",
                                         "leg %r has no calibration" % leg_id)
 
-        if not isinstance(leg_progress, (int, float)) or leg_progress != leg_progress:
-            raise ProjectionUnavailable("PROGRESS_INVALID", "leg progress is not a number")
         clamped = max(0.0, min(1.0, float(leg_progress)))
 
         for span in leg.get("segments", []):
@@ -127,8 +216,13 @@ class SegmentProjector:
                     raise ProjectionUnavailable(
                         "ROUTE_SEGMENT_NOT_ALLOWED",
                         "segment %r is not allowed on leg %r" % (segment_id, leg_id))
+                local = (clamped - start) / (end - start)
+                # edgeFrom/edgeTo 是這一段在該示意邊上的起訖位置（邊的正向比例）。
+                # 反向行駛時 edgeFrom=1、edgeTo=0，marker 才會沿著邊往回走。
+                edge_from = float(span.get("edgeFrom", 0.0))
+                edge_to = float(span.get("edgeTo", 1.0))
                 return {"segmentId": segment_id,
-                        "progress": round((clamped - start) / (end - start), 4)}
+                        "progress": round(edge_from + (edge_to - edge_from) * local, 4)}
 
         raise ProjectionUnavailable("CALIBRATION_INCOMPLETE",
                                     "leg %r does not cover progress %.3f" % (leg_id, clamped))

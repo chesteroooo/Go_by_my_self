@@ -118,6 +118,22 @@ def build(ros, pursuit=None, cumulative=None):
     return follower, pursuit
 
 
+def wait_for_commands(ros, count=1, timeout=10.0):
+    """
+    等到控制迴圈真的送出指令為止。
+
+    用固定的 sleep 當同步手段在忙碌的機器上會太短：迴圈還沒開始跑就被推進到
+    下一步，測到的就不是想測的那個狀態。這裡等的是可觀察的事實。
+    """
+    waiter = threading.Event()
+    for _ in range(int(timeout * 200)):
+        with ros.lock:
+            if len(ros.commands) >= count:
+                return True
+        waiter.wait(0.005)
+    return False
+
+
 def wait_done(follower, timeout=10.0):
     deadline = threading.Event()
     for _ in range(int(timeout * 200)):
@@ -274,7 +290,7 @@ class ExistingGuardsPreserved(unittest.TestCase):
         ros = FakeRos(speed=0.0)
         follower, _ = build(ros, pursuit=FakePursuit(steps_to_goal=10_000))
         follower.start_leg("A_B")
-        threading.Event().wait(0.05)
+        self.assertTrue(wait_for_commands(ros), "follower never started publishing")
         ros.set(shutdown=True)
         self.assertTrue(wait_done(follower))
         status = follower.status()

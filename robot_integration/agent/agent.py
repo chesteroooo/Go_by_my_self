@@ -45,7 +45,7 @@ sys.path.insert(0, str(REPO_ROOT / "vendor" / "gateway" / "python_agent"))
 sys.path.insert(0, str(REPO_ROOT / "agent"))
 
 from bridge_client import BridgeClient, BridgeHardware, BridgeUnavailable  # noqa: E402
-from contract import ContractError, ROUTE_CHECKSUM, ROUTE_VERSION, command_event, validate_command  # noqa: E402
+from contract import ContractError, ROUTE_CHECKSUM, ROUTE_GRAPH, ROUTE_VERSION, command_event, validate_command  # noqa: E402
 from projection import ProgressMonotonic, SegmentProjector  # noqa: E402
 from telemetry import (  # noqa: E402
     OutOfOrder,
@@ -407,11 +407,16 @@ def main() -> None:
                                              "state/python-agent-ledger.json")))
     hardware = build_hardware(adapter)
 
+    # route graph 供合成 SIM_* leg 使用；實體 leg 只看 calibration.json。
     projector = SegmentProjector.from_path(REPO_ROOT / "calibration.json",
-                                           ROUTE_VERSION, ROUTE_CHECKSUM)
+                                           ROUTE_VERSION, ROUTE_CHECKSUM, ROUTE_GRAPH)
     if not projector.approved:
-        print("[agent] physical-to-schematic calibration is %r — telemetry will send route=null"
+        print("[agent] physical-to-schematic calibration is %r — physical legs will send "
+              "route=null (synthetic SIM_* legs still project)"
               % projector.status()["status"])
+    else:
+        print("[agent] calibration approved for %d legs; drawing only, physical capability "
+              "is gated elsewhere" % len(projector.status()["legs"]))
     builder = TelemetryBuilder(required["ROBOT_VEHICLE_ID"], new_boot_id(), projector=projector,
                                route_version=ROUTE_VERSION, route_checksum=ROUTE_CHECKSUM)
     sender = TelemetrySender(control_plane.post_telemetry, state, builder)

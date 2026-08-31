@@ -24,8 +24,10 @@ from projection import (  # noqa: E402
     SegmentProjector,
 )
 
-VERSION = "ndhu-four-stop-route-v4"
-CHECKSUM = "sha256:712c4b12e3932647eb0856699fe4ace4bd9a2434c325b97451e07abbd7120ef9"
+ROUTE_GRAPH = json.loads(
+    (REPO_ROOT / "vendor" / "contracts" / "route-graph.v5.json").read_text(encoding="utf-8"))
+VERSION = ROUTE_GRAPH["version"]
+CHECKSUM = ROUTE_GRAPH["checksum"]
 
 
 def calibration(status="approved", version=VERSION, checksum=CHECKSUM, legs=None):
@@ -130,13 +132,129 @@ class Projecting(unittest.TestCase):
         self.assertEqual(caught.exception.code, "CALIBRATION_INCOMPLETE")
 
 
+class SyntheticLegs(unittest.TestCase):
+    """合成 leg 沒有實體地圖，因此不需要也不可能有校正資料。"""
+
+    def projector(self, **kwargs):
+        return SegmentProjector(calibration(**kwargs), VERSION, CHECKSUM, ROUTE_GRAPH)
+
+    def test_synthetic_leg_projects_without_calibration(self):
+        instance = SegmentProjector(None, VERSION, CHECKSUM, ROUTE_GRAPH)
+        self.assertFalse(instance.approved)
+        result = instance.project("SIM_LIBRARY_HSS2", 0.5)
+        self.assertEqual(result["segmentId"], "edge-library-hss2")
+        self.assertAlmostEqual(result["progress"], 0.5, places=2)
+
+    def test_synthetic_leg_runs_backwards_along_a_shared_edge(self):
+        instance = self.projector()
+        start = instance.project("SIM_HSS2_LIBRARY", 0.0)
+        end = instance.project("SIM_HSS2_LIBRARY", 1.0)
+        self.assertEqual(start["segmentId"], "edge-library-hss2")
+        self.assertEqual(start["progress"], 1.0)
+        self.assertEqual(end["progress"], 0.0)
+
+    def test_synthetic_leg_crosses_every_edge_between_distant_stops(self):
+        instance = self.projector()
+        seen = {instance.project("SIM_LIBRARY_ADMIN", step / 40.0)["segmentId"]
+                for step in range(41)}
+        self.assertEqual(seen, {"edge-library-hss2", "edge-hss2-hss1", "edge-hss1-admin"})
+
+    def test_synthetic_leg_honours_the_allowed_segments(self):
+        instance = self.projector()
+        with self.assertRaises(ProjectionUnavailable) as caught:
+            instance.project("SIM_LIBRARY_HSS2", 0.5, allowed_segment_ids=["edge-hss1-admin"])
+        self.assertEqual(caught.exception.code, "ROUTE_SEGMENT_NOT_ALLOWED")
+
+    def test_synthetic_leg_needs_the_route_graph(self):
+        instance = SegmentProjector(None, VERSION, CHECKSUM)
+        with self.assertRaises(ProjectionUnavailable) as caught:
+            instance.project("SIM_LIBRARY_HSS2", 0.5)
+        self.assertEqual(caught.exception.code, "ROUTE_GRAPH_UNAVAILABLE")
+
+
+class ReversedEdges(unittest.TestCase):
+    """反向行駛時 marker 必須沿著同一條邊往回走，而不是重新從 0 開始。"""
+
+    def test_edge_progress_runs_from_one_to_zero(self):
+        instance = SegmentProjector(calibration(legs={"B_A": {"segments": [
+            {"segmentId": "edge-library-hss2", "fromProgress": 0.0, "toProgress": 1.0,
+             "edgeFrom": 1.0, "edgeTo": 0.0}]}}), VERSION, CHECKSUM)
+        self.assertEqual(instance.project("B_A", 0.0)["progress"], 1.0)
+        self.assertEqual(instance.project("B_A", 0.25)["progress"], 0.75)
+        self.assertEqual(instance.project("B_A", 1.0)["progress"], 0.0)
+
+    def test_missing_direction_still_reads_as_forward(self):
+        instance = SegmentProjector(calibration(legs={"A_B": {"segments": [
+            {"segmentId": "edge-library-hss2", "fromProgress": 0.0, "toProgress": 1.0}]}}),
+            VERSION, CHECKSUM)
+        self.assertEqual(instance.project("A_B", 0.25)["progress"], 0.25)
+
+
 class ShippedState(unittest.TestCase):
-    def test_no_calibration_is_shipped_yet(self):
-        """校正尚未量測，更未簽核 —— 現況就該是投影不出來。"""
-        instance = SegmentProjector.from_path(
-            REPO_ROOT / "calibration.json", VERSION, CHECKSUM)
-        self.assertFalse(instance.approved,
-                         "shipping an approved calibration requires a signed measurement")
+    """
+    以前這裡擋的是「不准出貨已簽核的校正」，因為 v4 的示意圖是憑空畫的，
+    切分點沒有人量過。v5 的示意圖就是實測道路中心線，所以規則改成：
+    要出貨 `approved`，就必須說得出數字是從哪份量測來的，而且對應當前的
+    route graph、涵蓋全部八段。**沒有來源就不准 approved** 這條沒有放寬。
+    """
+
+    def setUp(self):
+        path = REPO_ROOT / "calibration.json"
+        self.shipped = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+    def test_approved_calibration_must_name_the_survey_it_came_from(self):
+        if self.shipped.get("status") != "approved":
+            return
+        source = self.shipped.get("source", {})
+        spine = source.get("spine", "")
+        self.assertTrue(spine, "an approved calibration must name the survey it came from")
+        self.assertTrue((REPO_ROOT.parent / spine).exists(),
+                        "the named survey file %r does not exist" % spine)
+        self.assertEqual(sorted(source.get("stationArcFractions", {})), ["A", "B", "C", "D"])
+
+    def test_approved_calibration_matches_the_pinned_route_graph(self):
+        if self.shipped.get("status") != "approved":
+            return
+        self.assertEqual(self.shipped.get("routeGraphVersion"), VERSION)
+        self.assertEqual(self.shipped.get("routeGraphChecksum"), CHECKSUM)
+
+    def test_approved_calibration_covers_every_taught_leg_end_to_end(self):
+        if self.shipped.get("status") != "approved":
+            return
+        legs = self.shipped.get("legs", {})
+        self.assertEqual(sorted(legs), sorted(json.loads(
+            (REPO_ROOT / "legs.json").read_text(encoding="utf-8"))["legs"]))
+        edge_ids = {edge["id"] for edge in ROUTE_GRAPH["edges"]}
+        for leg_id, leg in legs.items():
+            spans = leg["segments"]
+            self.assertAlmostEqual(spans[0]["fromProgress"], 0.0, msg=leg_id)
+            self.assertAlmostEqual(spans[-1]["toProgress"], 1.0, msg=leg_id)
+            for index, span in enumerate(spans):
+                self.assertIn(span["segmentId"], edge_ids, leg_id)
+                if index:
+                    self.assertAlmostEqual(span["fromProgress"], spans[index - 1]["toProgress"],
+                                           msg="%s has a gap" % leg_id)
+
+    def test_shipped_calibration_is_reproducible_from_the_survey(self):
+        """手改過的校正檔會在這裡被抓到 —— 那些數字必須是算出來的。"""
+        if self.shipped.get("status") != "approved":
+            return
+        sys.path.insert(0, str(REPO_ROOT / "tools"))
+        import build_calibration
+        built = build_calibration.build()
+        self.assertEqual(self.shipped["legs"], built["legs"],
+                         "calibration.json no longer matches the surveyed centreline")
+        self.assertEqual(self.shipped["source"], built["source"])
+
+    def test_shipped_calibration_projects_the_whole_of_every_leg(self):
+        instance = SegmentProjector(self.shipped, VERSION, CHECKSUM, ROUTE_GRAPH)
+        if not instance.approved:
+            return
+        for leg_id in self.shipped.get("legs", {}):
+            for step in range(21):
+                result = instance.project(leg_id, step / 20.0)
+                self.assertGreaterEqual(result["progress"], 0.0, leg_id)
+                self.assertLessEqual(result["progress"], 1.0, leg_id)
 
 
 class Monotonic(unittest.TestCase):
