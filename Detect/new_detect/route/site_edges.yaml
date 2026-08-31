@@ -1,0 +1,113 @@
+# 網站示意圖 ↔ 實體示教路線的校正檔
+#
+# version 的語意見 WEB_ROBOT_INTEGRATION_PLAN.md §4.2。
+#
+# ★ 狀態：from_node / to_node 已確定；node_marks 尚未實測。
+#
+#   A/B/C/D 的實體對應由專題 owner 於 2026-08-31 口頭指定（見下方 station_mapping）。
+#   這解除了先前 U8 / B2 的「無人知道 A-D 是哪裡」，但**不等於簽核**：
+#   實車行駛的授權仍由 contracts/physical-route-manifest.v1.json 的
+#   capabilityEnabled 與資料庫的 route_validation_enabled 控制，兩者目前皆為 false。
+#
+#   node_marks 是「示意圖節點落在這段路線的第幾公尺」，只能實地量測 ——
+#   跑一趟、在每個節點的實體位置按一次鍵。沒有它就無法投影，
+#   車端 projection 會依閘門送 route: null（這是正確行為，不是故障）。
+
+version: site-edges-v1
+route_graph_version: ndhu-four-stop-route-v4
+route_graph_checksum: sha256:712c4b12e3932647eb0856699fe4ace4bd9a2434c325b97451e07abbd7120ef9
+
+station_mapping:
+  source: 專題 owner 口述，2026-08-31
+  status: stated_not_signed_off
+  A: LIBRARY   # 圖資中心
+  B: HSS2      # 人社二館
+  C: HSS1      # 人社一館
+  D: ADMIN     # 行政大樓
+
+# 六組站點配對只教了四組；缺 A↔C（LIBRARY↔HSS1）與 B↔D（HSS2↔ADMIN）。
+# 這兩組需兩段接力（中途換圖＋重定位），或另行補示教。
+missing_pairs:
+  - [LIBRARY, HSS1]
+  - [HSS2, ADMIN]
+
+legs:
+  A_B:
+    from_node: LIBRARY
+    to_node: HSS2
+    length_m: 164.7
+    waypoints: 281
+    # 示意圖上這段會經過的節點，依序（由 route-graph.v4.json 的最短路徑推得，待實地確認）
+    expected_nodes: [LIBRARY, TRUNK_NORTH, TRUNK_HSS, HSS_JUNCTION, HSS2_TURN, HSS2]
+    expected_edges: [edge-north-library, edge-trunk-north, edge-hss-junction, edge-hss2-turn, edge-hss2]
+    node_marks: []          # ← 待 site_edges_mark.py 實測填入
+
+  B_A:
+    from_node: HSS2
+    to_node: LIBRARY
+    length_m: 167.4
+    waypoints: 276
+    # 示意圖上這段會經過的節點，依序（由 route-graph.v4.json 的最短路徑推得，待實地確認）
+    expected_nodes: [HSS2, HSS2_TURN, HSS_JUNCTION, TRUNK_HSS, TRUNK_NORTH, LIBRARY]
+    expected_edges: [edge-hss2, edge-hss2-turn, edge-hss-junction, edge-trunk-north, edge-north-library]
+    node_marks: []          # ← 待 site_edges_mark.py 實測填入
+
+  B_C:
+    from_node: HSS2
+    to_node: HSS1
+    length_m: 129.2
+    waypoints: 219
+    # 示意圖上這段會經過的節點，依序（由 route-graph.v4.json 的最短路徑推得，待實地確認）
+    expected_nodes: [HSS2, HSS2_TURN, HSS_JUNCTION, HSS1_TURN, HSS1]
+    expected_edges: [edge-hss2, edge-hss2-turn, edge-hss1-turn, edge-hss1]
+    node_marks: []          # ← 待 site_edges_mark.py 實測填入
+
+  C_B:
+    from_node: HSS1
+    to_node: HSS2
+    length_m: 131.5
+    waypoints: 226
+    # 示意圖上這段會經過的節點，依序（由 route-graph.v4.json 的最短路徑推得，待實地確認）
+    expected_nodes: [HSS1, HSS1_TURN, HSS_JUNCTION, HSS2_TURN, HSS2]
+    expected_edges: [edge-hss1, edge-hss1-turn, edge-hss2-turn, edge-hss2]
+    node_marks: []          # ← 待 site_edges_mark.py 實測填入
+
+  C_D:
+    from_node: HSS1
+    to_node: ADMIN
+    length_m: 151.8
+    waypoints: 259
+    # 示意圖上這段會經過的節點，依序（由 route-graph.v4.json 的最短路徑推得，待實地確認）
+    expected_nodes: [HSS1, HSS1_TURN, HSS_JUNCTION, TRUNK_HSS, TRUNK_SOUTH, ADMIN_TURN, ADMIN]
+    expected_edges: [edge-hss1, edge-hss1-turn, edge-hss-junction, edge-trunk-south, edge-admin-turn, edge-admin]
+    node_marks: []          # ← 待 site_edges_mark.py 實測填入
+
+  D_C:
+    from_node: ADMIN
+    to_node: HSS1
+    length_m: 152.5
+    waypoints: 250
+    # 示意圖上這段會經過的節點，依序（由 route-graph.v4.json 的最短路徑推得，待實地確認）
+    expected_nodes: [ADMIN, ADMIN_TURN, TRUNK_SOUTH, TRUNK_HSS, HSS_JUNCTION, HSS1_TURN, HSS1]
+    expected_edges: [edge-admin, edge-admin-turn, edge-trunk-south, edge-hss-junction, edge-hss1-turn, edge-hss1]
+    node_marks: []          # ← 待 site_edges_mark.py 實測填入
+
+  A_D:
+    from_node: LIBRARY
+    to_node: ADMIN
+    length_m: 432.7
+    waypoints: 752
+    # 示意圖上這段會經過的節點，依序（由 route-graph.v4.json 的最短路徑推得，待實地確認）
+    expected_nodes: [LIBRARY, TRUNK_NORTH, TRUNK_HSS, TRUNK_SOUTH, ADMIN_TURN, ADMIN]
+    expected_edges: [edge-north-library, edge-trunk-north, edge-trunk-south, edge-admin-turn, edge-admin]
+    node_marks: []          # ← 待 site_edges_mark.py 實測填入
+
+  D_A:
+    from_node: ADMIN
+    to_node: LIBRARY
+    length_m: 432.7
+    waypoints: 682
+    # 示意圖上這段會經過的節點，依序（由 route-graph.v4.json 的最短路徑推得，待實地確認）
+    expected_nodes: [ADMIN, ADMIN_TURN, TRUNK_SOUTH, TRUNK_HSS, TRUNK_NORTH, LIBRARY]
+    expected_edges: [edge-admin, edge-admin-turn, edge-trunk-south, edge-trunk-north, edge-north-library]
+    node_marks: []          # ← 待 site_edges_mark.py 實測填入
