@@ -118,6 +118,33 @@ class BatteryDiscipline(unittest.TestCase):
                           "absent voltage must not be reported as 0 V")
 
 
+class BridgeTelemetryContract(unittest.TestCase):
+    """
+    Agent 的 quality／route 判斷只讀 bridge 回傳的幾個鍵。少一個不會報錯，
+    只會靜靜地把每一則遙測降級成 invalid —— 於是不投影、網站上永遠沒有車。
+    mock bridge 曾經就少了 `localized`，892 則遙測全被判 invalid 才被發現。
+    """
+
+    REQUIRED = {"vehicleState", "pose", "speedMps", "batteryVoltageV",
+                "localized", "lateralM", "legId", "legProgress"}
+
+    def test_mock_bridge_reports_every_key_the_agent_reads(self):
+        sys.path.insert(0, str(REPO_ROOT / "ros_bridge"))
+        from mock_bridge import MockBackend
+        payload = MockBackend().telemetry()
+        missing = self.REQUIRED - set(payload)
+        self.assertFalse(missing, "mock bridge telemetry is missing %s" % sorted(missing))
+
+    def test_mock_bridge_claims_a_fix_so_its_telemetry_is_usable(self):
+        sys.path.insert(0, str(REPO_ROOT / "ros_bridge"))
+        from mock_bridge import MockBackend
+        payload = MockBackend().telemetry()
+        self.assertTrue(payload["localized"],
+                        "a mock with a deterministic pose must not report itself unlocalised")
+        builder = TelemetryBuilder("v", "b")
+        self.assertNotEqual(builder.quality_for(payload), "invalid")
+
+
 class Quality(unittest.TestCase):
     def quality(self, **overrides):
         return builder().build(dict(PHYSICAL, **overrides), sequence=1)["quality"]

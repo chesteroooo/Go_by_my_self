@@ -154,6 +154,10 @@ class MockBackend:
                 "speedMps": 0.55 if self._state == "moving" else 0.0,
                 "pose": {"frameId": "mock-bridge", "x": 0.0, "y": 0.0, "heading": 0.0},
                 "batteryVoltageV": None,
+                # 這個鍵決定 quality：少了它，agent 會把每一則遙測判成 invalid，
+                # 於是不投影、網站上的車永遠不出現。mock 有確定的位姿，
+                # 說自己沒定位是錯的。實機由 Aurora 狀態決定（bridge.py）。
+                "localized": True,
                 "legId": self._leg_id,
                 "legProgress": round(self._progress, 4),
                 "lateralM": 0.0,
