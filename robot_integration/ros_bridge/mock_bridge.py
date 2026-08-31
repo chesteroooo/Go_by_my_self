@@ -149,6 +149,14 @@ class MockBackend:
 
     def telemetry(self) -> dict:
         with self._lock:
+            # 只有在真的執行 leg 時才回報 legId。leg 結束後繼續回報它，agent 就會
+            # 一直送 route.legId 給一個已經結束的 route job，伺服器比對不符會丟
+            # ROUTE_SEGMENT_NOT_ALLOWED，Edge 一律回 409 —— 遙測從此永久失效，
+            # 而且從 log 上看起來只是「送不出去」。實機 bridge 由循跡器的狀態決定，
+            # 這裡要比照：沒有在跑就沒有 leg。
+            running = self._thread is not None and self._thread.is_alive()
+            leg_id = self._leg_id if running else None
+            progress = round(self._progress, 4) if running else None
             return {
                 "vehicleState": self._state if self._state != "idle" else "idle",
                 "speedMps": 0.55 if self._state == "moving" else 0.0,
@@ -158,8 +166,8 @@ class MockBackend:
                 # 於是不投影、網站上的車永遠不出現。mock 有確定的位姿，
                 # 說自己沒定位是錯的。實機由 Aurora 狀態決定（bridge.py）。
                 "localized": True,
-                "legId": self._leg_id,
-                "legProgress": round(self._progress, 4),
+                "legId": leg_id,
+                "legProgress": progress,
                 "lateralM": 0.0,
                 "localizationQuality": "mock",
                 "mock": True,

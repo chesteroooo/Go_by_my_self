@@ -208,7 +208,23 @@ class TelemetrySender:
                      % envelope["sequence"])
             return False
         except Exception as error:
-            self.log("[telemetry] send failed: %s" % type(error).__name__)
+            # 只印例外類別，等於把診斷所需的資訊丟掉：一個重複發生的 HTTPError
+            # 從 log 上看不出是 401、409 還是 500，只能靠猜或另外重現。
+            # 狀態碼與伺服器回的 error code 都要留下；body 只取前 200 字，
+            # 且不會含 token —— 這條路徑上的回應是伺服器產生的錯誤信封。
+            detail = type(error).__name__
+            code = getattr(error, "code", None)
+            if code is not None:
+                detail += " %s" % code
+                read = getattr(error, "read", None)
+                if callable(read):
+                    try:
+                        body = read().decode("utf-8", "replace")[:200]
+                        if body:
+                            detail += " %s" % body
+                    except Exception:
+                        pass
+            self.log("[telemetry] send failed: %s" % detail)
             self._buffer(envelope)
             return False
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 import tempfile
 import unittest
 from pathlib import Path
@@ -116,6 +117,43 @@ class BatteryDiscipline(unittest.TestCase):
         envelope = builder().build(dict(PHYSICAL, batteryVoltageV=None), sequence=1)
         self.assertIsNone(envelope["battery"]["voltageV"],
                           "absent voltage must not be reported as 0 V")
+
+
+class LegReportingStopsWithTheLeg(unittest.TestCase):
+    """
+    Reporting a legId after the leg has finished makes every later envelope
+    reference a route job the server has already closed. The server raises
+    ROUTE_SEGMENT_NOT_ALLOWED, the edge turns any database error into 409, and
+    telemetry is dead until someone restarts the bridge — while the log says
+    only that sending failed.
+    """
+
+    def backend(self):
+        sys.path.insert(0, str(REPO_ROOT / "ros_bridge"))
+        from mock_bridge import MockBackend
+        return MockBackend(leg_duration_s=0.2)
+
+    def test_no_leg_is_reported_before_one_starts(self):
+        payload = self.backend().telemetry()
+        self.assertIsNone(payload["legId"])
+        self.assertIsNone(payload["legProgress"])
+
+    def test_the_leg_is_reported_while_it_runs(self):
+        backend = self.backend()
+        backend.start_leg("SIM_HSS1_LIBRARY")
+        payload = backend.telemetry()
+        self.assertEqual(payload["legId"], "SIM_HSS1_LIBRARY")
+
+    def test_the_leg_is_dropped_once_it_finishes(self):
+        backend = self.backend()
+        backend.start_leg("SIM_HSS1_LIBRARY")
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and backend.status()["running"]:
+            time.sleep(0.05)
+        self.assertFalse(backend.status()["running"], "leg never finished")
+        payload = backend.telemetry()
+        self.assertIsNone(payload["legId"], "a finished leg must not keep being reported")
+        self.assertIsNone(payload["legProgress"])
 
 
 class BridgeTelemetryContract(unittest.TestCase):
