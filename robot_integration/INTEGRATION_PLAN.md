@@ -3,7 +3,7 @@
 > v2 已套用 [`PLAN_REVIEW.md`](PLAN_REVIEW.md) 的 3 個 P0 與 5 個 P1 修正。
 
 - 撰寫日期：2026-08-29
-- Pin 的網站 contract SHA：**`dd37a51a6b54f68c7bc0c0433e87812bd5e17a81`**
+- Pin 的網站 contract SHA：**`a59b892f8fbc775e62e5df4f20b456f8b71e9c9f`**
 - 前置盤點：[`ROBOT_INVENTORY.md`](ROBOT_INVENTORY.md)
 - 現況：**Supervised route validation = NO-GO**（14 項 GO gate 中 12 項紅燈）
 

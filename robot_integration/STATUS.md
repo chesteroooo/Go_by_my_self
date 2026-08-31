@@ -2,7 +2,7 @@
 
 - 更新：2026-08-30
 - 分支：`robot-integration/phase-1`（8 個 commit，未合入 main）
-- Pin 的網站 contract：**`dd37a51a6b54f68c7bc0c0433e87812bd5e17a81`**
+- Pin 的網站 contract：**`a59b892f8fbc775e62e5df4f20b456f8b71e9c9f`**
 
 > **一句話：Phase 1–3 的車端程式完成，車還不會動。**
 > 兩道獨立閘門都關著，實體移動所需的三項簽核（A–D mapping、實體→示意校正、
