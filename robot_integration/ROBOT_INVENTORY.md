@@ -3,7 +3,7 @@
 - 撰寫日期：2026-08-29
 - 盤點機器：開發 PC（WSL2），**不是** Jetson
 - 網站 contract repo：<https://github.com/ericchen2023/go-by-myself-website>（public）
-- **Pin 的 contract commit SHA：`acdbcb67a80a7cb1fdf6ba9a0a8268abd60a0b5d`**
+- **Pin 的 contract commit SHA：`dd37a51a6b54f68c7bc0c0433e87812bd5e17a81`**
 - 本文件所在 repo：`chesteroooo/Go_by_my_self`（private，已確認 unauthenticated 404）
 
 > 本輪只做 clone、讀文件、跑測試與唯讀盤點。**沒有連上車、沒有送任何 command、沒有啟用 physical capability。**

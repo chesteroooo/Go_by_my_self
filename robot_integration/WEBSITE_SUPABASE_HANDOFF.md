@@ -3,7 +3,8 @@
 - 撰寫日期：2026-08-31
 - 對象：負責 `go-by-myself-website` 的工程師
 - Repository：<https://github.com/ericchen2023/go-by-myself-website>
-- 依據 commit：**`acdbcb67a80a7cb1fdf6ba9a0a8268abd60a0b5d`**（`main` 分支 HEAD）
+- 依據 commit：**`acdbcb67a80a7cb1fdf6ba9a0a8268abd60a0b5d`**（撰寫當時的 `main` HEAD）
+- 現行 `main`：`dd37a51a6b54f68c7bc0c0433e87812bd5e17a81`（新增 hosted staging 部署、`connection_check.py` 與三個 migration；**`contracts/` 未變動**）
 
 > 本文件所有數字、檔名、變數名稱都是**逐項從該 commit 的原始碼查證**得來，
 > 不是憑印象。每一節都註明了查證來源。
@@ -64,7 +65,7 @@ secret、OAuth/provider 或 robot credentials。」
 ```bash
 git clone --branch main --single-branch https://github.com/ericchen2023/go-by-myself-website.git
 cd go-by-myself-website
-git rev-parse HEAD          # 應為 acdbcb67a80a7cb1fdf6ba9a0a8268abd60a0b5d
+git rev-parse HEAD          # 本文撰寫時為 acdbcb6…；現行 main 為 dd37a51…
 npm ci
 npm run doctor              # Node/npm/Python/git/lockfile 應全部 ✓
 ```

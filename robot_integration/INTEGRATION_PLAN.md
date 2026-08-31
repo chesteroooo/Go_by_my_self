@@ -3,7 +3,7 @@
 > v2 已套用 [`PLAN_REVIEW.md`](PLAN_REVIEW.md) 的 3 個 P0 與 5 個 P1 修正。
 
 - 撰寫日期：2026-08-29
-- Pin 的網站 contract SHA：**`acdbcb67a80a7cb1fdf6ba9a0a8268abd60a0b5d`**
+- Pin 的網站 contract SHA：**`dd37a51a6b54f68c7bc0c0433e87812bd5e17a81`**
 - 前置盤點：[`ROBOT_INVENTORY.md`](ROBOT_INVENTORY.md)
 - 現況：**Supervised route validation = NO-GO**（14 項 GO gate 中 12 項紅燈）
 
@@ -619,7 +619,7 @@ robot_integration/
 ## 14. Git branch / PR 策略
 
 - 車端 repo 開 `robot-integration/phase-1`，每個 Phase 一條 branch，**Phase 之間不合併未 review 的內容**。
-- 車端 repo **必須 pin 網站 commit SHA `acdbcb6…`，不得只寫 `main`**（contract 可能悄悄變動）。
+- 車端 repo **必須 pin 網站 commit SHA `dd37a51…`，不得只寫 `main`**（contract 可能悄悄變動）。
 - 網站 repo 的修正走 fork/branch → PR → 四個 required checks 全綠 → review。
 - **任何會讓 `capabilityEnabled` 或 `route_validation_enabled` 變 true 的變更，一律獨立 PR、獨立簽核**，
   絕不在 staging DB 手動翻 flag。

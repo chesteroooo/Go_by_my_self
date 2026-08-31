@@ -6,8 +6,8 @@
 |---|---|
 | Repository | <https://github.com/ericchen2023/go-by-myself-website> |
 | Branch | `main`（protected） |
-| **Pinned commit** | **`acdbcb67a80a7cb1fdf6ba9a0a8268abd60a0b5d`** |
-| Pin 日期 | 2026-08-29 |
+| **Pinned commit** | **`dd37a51a6b54f68c7bc0c0433e87812bd5e17a81`** |
+| Pin 日期 | 2026-08-31（原 pin `acdbcb6` 於 2026-08-29）|
 | Required checks 狀態 | `quality` / `browser` / `database` / `edge-contract` 全部 success |
 
 ## Contract 固定值
@@ -35,3 +35,13 @@ visible stops       : LIBRARY, ADMIN, HSS1, HSS2
 4. 重跑車端全部測試。
 5. **schema、checksum 或 manifest 有變動時，必須重新走一次安全審查**——
    特別是 `physical-route-manifest.v1.json` 的 `capabilityEnabled` 與 `mappingStatus`。
+
+## Pin 沿革
+
+| 日期 | Pin | 理由與證據 |
+|---|---|---|
+| 2026-08-29 | `acdbcb6…` | Phase 1 建立初始 pin |
+| 2026-08-31 | `dd37a51…` | 網站端完成 hosted staging 部署，車端改對 staging 連線。**升版前逐項查證**：<br>① `git diff --stat acdbcb6..dd37a51 -- contracts/` 為空；<br>② `gateway/python_agent/contract.py` 未變動；<br>③ `vendor/` 九個檔案與新 commit 逐位元組相同（`diff -q` 全數通過）；<br>④ 四個 required checks（`quality`/`browser`/`database`/`edge-contract`）在 `dd37a51` 全部 success。<br>因 schema、checksum 與 manifest 皆未變動，依本文件「更新規則」第 5 條**不需重走安全審查**。 |
+
+> `dd37a51` 相對 `acdbcb6` 新增的是部署與 `connection_check.py`，不是契約。
+> 車端 `agent/agent.py` 的 docstring 仍記載其實作基礎為 `acdbcb6`，那是正確的沿革記述，不應改寫。
