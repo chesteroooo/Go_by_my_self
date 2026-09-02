@@ -109,6 +109,14 @@ class DeadmanWatchdog:
 
     on_trigger 必須是 idempotent 的 safe-stop —— 它可能被重複呼叫
     （逾時一次、EOF 再一次），重複執行必須安全。
+
+    ★ 第一個 agent 連上之前不計時。要偵測的是「agent 消失」，而開機當下
+      agent 只是**還沒到**，不是不見了 —— 兩者不同。混在一起的後果在真車上
+      量到過（2026-09-02）：bridge 開機要先載圖 + 重定位約 65 秒才開 socket，
+      agent 接著才連上，而 watchdog 從建構起就在跑，3 秒就 latch 了 safe-stop。
+      那個 latch 只有 cancel 解得掉，而沒有任何東西會送 cancel，於是開機後的
+      第一次 DISPATCH 必定被回 BRIDGE_DEADMAN_TRIPPED —— 車永遠出不了門。
+      連上之後的行為完全不變：失聯照樣 latch。
     """
 
     def __init__(self, on_trigger, timeout_s: float = WATCHDOG_TIMEOUT_S) -> None:
@@ -116,10 +124,22 @@ class DeadmanWatchdog:
         self._timeout_s = timeout_s
         self._lock = threading.Lock()
         self._last_seen = time.monotonic()
+        self._armed = False
         self._tripped = False
         self._in_flight = 0
         self._stop = threading.Event()
         self._thread = None
+
+    def arm(self) -> None:
+        """第一個 agent 連上時呼叫。之後就一直武裝著（失聯是要被抓的事）。"""
+        with self._lock:
+            self._armed = True
+            self._last_seen = time.monotonic()
+
+    @property
+    def armed(self) -> bool:
+        with self._lock:
+            return self._armed
 
     # -- agent 有回應時呼叫
     def touch(self) -> None:
@@ -182,7 +202,8 @@ class DeadmanWatchdog:
                 idle = time.monotonic() - self._last_seen
                 already = self._tripped
                 busy = self._in_flight > 0
-            if idle > self._timeout_s and not already and not busy:
+                armed = self._armed
+            if armed and idle > self._timeout_s and not already and not busy:
                 self.trip("keepalive timeout after %.1fs" % idle)
 
 

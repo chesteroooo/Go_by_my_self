@@ -391,6 +391,23 @@ class StartupGates(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("Unknown major contract version", result.stderr)
 
+    def test_the_real_vehicle_name_for_the_socket_adapter_is_accepted(self):
+        """
+        真車跑的是同一個 socket 協定，但設定檔上不該寫著 "mock" ——
+        看設定的人會以為車在模擬。過了 adapter 這關才輪到 identity。
+        """
+        result = self.run_agent(PYTHON_AGENT_ADAPTER="bridge-socket")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Unknown PYTHON_AGENT_ADAPTER", result.stderr)
+        self.assertIn("Robot identity/control plane environment is incomplete", result.stderr)
+
+    def test_production_refuses_the_socket_adapter_under_either_name(self):
+        """新名字不能變成繞過 production 閘門的側門。"""
+        result = self.run_agent(PYTHON_AGENT_ADAPTER="bridge-socket",
+                                GATEWAY_DEPLOY_ENV="production", **self.IDENTITY)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("forbidden in production", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

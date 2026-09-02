@@ -359,6 +359,17 @@ class Agent:
                 break
 
 
+# 這個名字說的是**傳輸方式**（Unix socket 上的 bridge 協定），不是對面那支
+# bridge 是真是假 —— mock_bridge.py 與 bridge.py 講同一套協定、走同一個 socket。
+# 在真車上把它設成 "mock-bridge" 會讓讀設定的人以為在模擬，所以另外收
+# "bridge-socket" 這個同義、給真車用的名字；舊名保留，現場既有的腳本與筆記
+# 不會突然失效。
+#
+# 「這是不是真的車」要看資料而不是看這個名字：mock 的 pose.frameId 是
+# "mock-bridge"，真 bridge 是 "aurora_map"。
+SOCKET_ADAPTER_NAMES = ("bridge-socket", "mock-bridge")
+
+
 def assert_adapter_supported(adapter: str) -> None:
     """
     adapter 名稱先驗，且必須排在 identity 檢查**之前**。
@@ -369,7 +380,7 @@ def assert_adapter_supported(adapter: str) -> None:
     """
     if adapter == "aurora-ros":
         raise SystemExit("Aurora/ROS adapter is not implemented; physical capability fails closed.")
-    if adapter != "mock-bridge":
+    if adapter not in SOCKET_ADAPTER_NAMES:
         raise SystemExit("Unknown PYTHON_AGENT_ADAPTER %r; refusing to start." % adapter)
 
 

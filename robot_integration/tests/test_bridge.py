@@ -170,6 +170,81 @@ class Deadman(unittest.TestCase):
         self.assertFalse(fixture.server.watchdog.tripped, "cancel must clear the latch")
 
 
+class DeadmanBeforeTheFirstAgent(unittest.TestCase):
+    """
+    ★ 開機時 agent 是「還沒到」，不是「不見了」。
+
+    真車實測（2026-09-02）：bridge 要先載圖 + 重定位約 65 秒才開 socket，
+    agent 之後才連得上。watchdog 若從建構起就計時，開機 3 秒就 latch 一次
+    safe-stop，而那個 latch 只有 cancel 解得掉、沒有任何東西會送 cancel ——
+    於是開機後的第一次 DISPATCH 必被回 BRIDGE_DEADMAN_TRIPPED，車出不了門。
+    """
+
+    def test_a_bridge_nobody_has_connected_to_does_not_latch(self):
+        fixture = BridgeFixture(leg_duration_s=30.0, deadman_timeout_s=0.3)
+        self.addCleanup(fixture.close)
+
+        time.sleep(1.5)                      # 遠超過 0.3s 的逾時
+
+        self.assertFalse(fixture.server.watchdog.armed)
+        self.assertFalse(fixture.server.watchdog.tripped,
+                         "an agent that has not arrived yet has not gone missing")
+
+    def test_the_first_dispatch_after_boot_is_accepted(self):
+        """這就是「投遞後出發」在真車上卡住的那一步。"""
+        fixture = BridgeFixture(leg_duration_s=30.0, deadman_timeout_s=0.3)
+        self.addCleanup(fixture.close)
+
+        time.sleep(1.5)                      # 模擬 agent 晚到（真車是 65 秒）
+        client = fixture.client()
+        self.addCleanup(client.close)
+
+        response = client.request("start_leg", legId="A_B")
+
+        self.assertTrue(response["ok"], response.get("errorCode"))
+
+    def test_connecting_arms_it_so_a_lost_agent_still_trips(self):
+        """晚武裝不等於不武裝 —— 連上之後的保護必須一模一樣。"""
+        fixture = BridgeFixture(leg_duration_s=30.0, deadman_timeout_s=0.3)
+        self.addCleanup(fixture.close)
+
+        time.sleep(1.0)
+        client = fixture.client(keepalive=False)
+        self.addCleanup(client.close)
+        # 送出一個 frame 才算「agent 在」—— 武裝點就在這裡。
+        client.request("start_leg", legId="A_B")
+        self.assertTrue(fixture.server.watchdog.armed)
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not fixture.server.watchdog.tripped:
+            time.sleep(0.05)
+
+        self.assertTrue(fixture.server.watchdog.tripped)
+        self.assertFalse(fixture.backend.status()["running"], "safe-stop must still stop the leg")
+
+    def test_a_probe_that_connects_and_leaves_without_speaking_does_not_latch(self):
+        """
+        啟動腳本要確認 bridge 開始服務了才起 agent，做法是連連看 —— 只看
+        socket 檔案存在會被 kill 後的殘檔騙過。但那個探測連上就關，如果
+        「開了 socket」就算 agent 到場，探測本身會 latch 掉 safe-stop，
+        車一樣出不了門（2026-09-02 在車上就是這樣被自己的探測擋住的）。
+        """
+        fixture = BridgeFixture(leg_duration_s=30.0, deadman_timeout_s=0.3)
+        self.addCleanup(fixture.close)
+
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        probe.connect(fixture.socket_path)
+        probe.close()
+
+        time.sleep(1.5)
+
+        self.assertFalse(fixture.server.watchdog.tripped,
+                         "a probe is not a supervisor that went missing")
+        client = fixture.client()
+        self.addCleanup(client.close)
+        self.assertTrue(client.request("start_leg", legId="A_B")["ok"])
+
+
 class WatchdogDuringLongRequests(unittest.TestCase):
     """★ 一次正常的 cancel 要花數秒，不該被誤判成 agent 失聯。"""
 

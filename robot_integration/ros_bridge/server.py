@@ -106,6 +106,7 @@ class BridgeServer:
         reader = FrameReader()
         # 新連線先 touch，避免上一次失聯的殘留時間立刻再觸發一次；
         # 但 tripped latch 不在這裡解除 —— 必須由 agent 明確 cancel。
+        # （武裝在 serve_forever 拿到連線槽時就做了，不在這裡。）
         self.watchdog.touch()
         try:
             while True:
@@ -115,6 +116,12 @@ class BridgeServer:
                 for message in reader.feed(chunk):
                     # 收到 frame 就代表 agent 活著；長時間的 cancel 期間
                     # keepalive 排不進來，所以要在這裡明確標記「處理中」。
+                    #
+                    # 這裡也是 deadman 的武裝點：「有 agent 在」的證據是它
+                    # **說話**，不是它開了一個 socket。連上又立刻關掉、一個
+                    # frame 都沒送的對端（健康檢查、啟動腳本的探測）不是
+                    # 失聯的 agent，不該讓它 latch 掉 safe-stop。
+                    self.watchdog.arm()
                     self.watchdog.begin_request()
                     try:
                         response = self.handle_request(message)
@@ -135,7 +142,10 @@ class BridgeServer:
             #   佔著，重啟的 agent 就會被鎖在門外 —— 但連線在 recv 失敗那一刻
             #   就已經死了，沒有理由繼續佔著它。
             self._release_connection_slot()
-            self.watchdog.trip("connection lost: %s" % type(error).__name__)
+            # 沒武裝表示這個連線一個 frame 都沒送過 —— 它從來不是 agent，
+            # 斷掉不構成「監督者消失」。
+            if self.watchdog.armed:
+                self.watchdog.trip("connection lost: %s" % type(error).__name__)
         finally:
             try:
                 connection.close()
