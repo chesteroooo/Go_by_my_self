@@ -457,6 +457,57 @@ def load_pure_pursuit():
     return PurePursuit, load_plan
 
 
+# 開機自舉時，位姿必須落在那段路徑的起點附近才算數。示教路徑動輒一兩百公尺，
+# 落在中段代表車不在它該在的站，載這張圖只會讓後續的判斷全部建在錯的前提上。
+BOOT_START_TOLERANCE_M = 8.0
+
+
+def bootstrap_pose(ros, aurora, registry, plan_loader, log=print):
+    """
+    開機時先載一張圖，讓地圖座標系的位姿存在。
+
+    這是一個真的迴圈：bridge 要有 robot_pose 才啟動，而 robot_pose 要載入地圖
+    之後才會發，載地圖又是 bridge 在做的事（2026-09-02 在車上量到的）。所以
+    啟動時得自己先載一次。
+
+    載哪一張由 GBM_BOOT_LEG 指定 —— 不給預設值：猜錯的後果是車以為自己在別的
+    站，而那個錯誤會一路傳到派車。沒設就照舊，讓 wait_for_topics 吵鬧地失敗。
+
+    回傳 None 表示可以繼續；回傳字串表示拒絕啟動的理由。
+    """
+    boot_leg = os.environ.get("GBM_BOOT_LEG", "").strip()
+    if not boot_leg:
+        return None
+    if not registry.known(boot_leg):
+        return "GBM_BOOT_LEG=%r is not one of the taught legs" % boot_leg
+
+    log("[bridge] boot: loading %s so a map-frame pose exists" % boot_leg)
+    try:
+        aurora.prepare_leg(boot_leg)
+    except AuroraError as error:
+        return "boot leg %s did not localize: %s" % (boot_leg, error.code)
+
+    pose, age = ros.get_pose()
+    if pose is None or age > MAX_POSE_AGE_S:
+        return "no fresh pose after loading %s" % boot_leg
+    try:
+        waypoints, cumulative = plan_loader(boot_leg)
+    except Exception as error:
+        return "cannot read the plan for %s: %r" % (boot_leg, error)
+
+    placed = project_pose_onto_plan(waypoints, cumulative, pose[0], pose[1])
+    if placed is None:
+        return "the pose is not on %s at all" % boot_leg
+    if placed["arcM"] > BOOT_START_TOLERANCE_M:
+        # 在這段路徑上，但不在起點 —— 車多半停在另一站。說出來，不要猜。
+        return ("the pose sits %.1f m along %s, not at its start; "
+                "the vehicle is probably not where GBM_BOOT_LEG says"
+                % (placed["arcM"], boot_leg))
+    log("[bridge] boot: at the start of %s (%.1f m along, %.2f m off the path)"
+        % (boot_leg, placed["arcM"], placed["lateralM"]))
+    return None
+
+
 def main():
     log = print
     if os.environ.get("GATEWAY_DEPLOY_ENV") == "production":
@@ -485,6 +536,14 @@ def main():
         return 1
 
     ros = RosContext(log=log)
+    plan_loader = lambda leg_id: load_plan(str(registry.plan_path(leg_id)))  # noqa: E731
+    aurora = AuroraFacade(ros, registry, log=log, plan_loader=plan_loader)
+
+    refused = bootstrap_pose(ros, aurora, registry, plan_loader, log=log)
+    if refused:
+        sys.stderr.write("Boot refused: %s\n" % refused)
+        return 1
+
     missing = ros.wait_for_topics()
     if missing:
         sys.stderr.write("Required topics have no data: %s\n" % ", ".join(missing))
@@ -494,17 +553,15 @@ def main():
     follower = RouteFollower(
         ros,
         pure_pursuit_factory=lambda wp, cum: PurePursuit(wp, cum),
-        plan_loader=lambda leg_id: load_plan(str(registry.plan_path(leg_id))),
+        plan_loader=plan_loader,
         log=log)
-    aurora = AuroraFacade(ros, registry, log=log,
-                          plan_loader=lambda leg_id: load_plan(str(registry.plan_path(leg_id))))
     can_drive = CMD_VEL_TOPIC == REAL_CMD_VEL
     if not can_drive:
         log("[bridge] cmd_vel is %r, not %r — this bridge CANNOT drive the base."
             % (CMD_VEL_TOPIC, REAL_CMD_VEL))
     backend = RealBackend(ros, follower, aurora, wheels_off, log=log,
                           can_drive_real_vehicle=can_drive,
-                          plan_loader=lambda leg_id: load_plan(str(registry.plan_path(leg_id))))
+                          plan_loader=plan_loader)
 
     socket_path = os.environ.get("GBM_BRIDGE_SOCKET", SOCKET_PATH)
     # ★ 實機**絕不**接受 SIM_* 合成 leg —— 那沒有對應的 .stcm

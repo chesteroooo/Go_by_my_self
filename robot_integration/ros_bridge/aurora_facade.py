@@ -216,8 +216,7 @@ class AuroraFacade:
         raise AuroraError("MAP_LOAD_TIMEOUT", "pose did not resume after loading %s" % path.name)
 
     # ------------------------------------------------------------ 重定位
-    def relocalize(self, timeout_s: float = RELOC_TIMEOUT_S, use_pose_jump: bool = True,
-                   settled=None) -> dict:
+    def relocalize(self, timeout_s: float = RELOC_TIMEOUT_S, use_pose_jump: bool = True) -> dict:
         """
         依 reloc_wait.py 的順序：先訂閱 → 確認接上 → 清殘留 → 送請求 → 等結果。
 
@@ -273,11 +272,6 @@ class AuroraFacade:
                 raise AuroraError("RELOCALIZATION_FAILED", "relocalization reported %s" % status)
 
             pose, _age = self.ros.get_pose()
-            if pose is not None and settled is not None and settled(pose):
-                # 位姿落在這張圖的示教路徑上 —— 那是「定位在對的地圖裡」最直接的
-                # 證據，比位姿跳變強：車本來就停在路徑起點時跳變只有幾十公分
-                # （實測 0.33 m，門檻是 1.0 m），光靠跳變會一路等到逾時。
-                return self._localized_result("on_plan", last_status)
             if use_pose_jump and pose is not None:
                 jump = ((pose[0] - start_pose[0]) ** 2 + (pose[1] - start_pose[1]) ** 2) ** 0.5
                 if jump > POSE_JUMP_M:
@@ -311,29 +305,9 @@ class AuroraFacade:
             return {"ready": True, "legId": leg_id, "skipped": "already_localized"}
 
         loaded = self.load_map(leg_id)
-        relocalized = self.relocalize(settled=self._on_plan_checker(leg_id))
+        relocalized = self.relocalize()
         return {"ready": True, "legId": leg_id,
                 "mapLoaded": loaded["loaded"], "evidence": relocalized["evidence"]}
-
-    def _on_plan_checker(self, leg_id: str):
-        """
-        回傳一個「這個位姿在不在這段的示教路徑上」的判斷。讀不到 plan 就回
-        None —— 那時只能靠原本的 topic 與跳變證據，不要假裝多知道一件事。
-        """
-        loader = getattr(self, "plan_loader", None)
-        if loader is None:
-            return None
-        try:
-            waypoints, cumulative = loader(leg_id)
-        except Exception as error:
-            self.log("[aurora] no plan for %s, falling back to jump evidence: %r" % (leg_id, error))
-            return None
-        from pose_on_plan import project_pose_onto_plan
-
-        def settled(pose):
-            return project_pose_onto_plan(waypoints, cumulative, pose[0], pose[1]) is not None
-
-        return settled
 
     def invalidate(self) -> None:
         """位姿不可信時呼叫（例如橫向持續超限）。下一次 prepare_leg 會重做重定位。"""

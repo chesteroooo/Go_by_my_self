@@ -1,30 +1,32 @@
 """
-重定位的成功判準。
+重定位的成功判準，以及它為什麼不能被搶答。
 
-2026-09-02 在圖資中心實測到的事實決定了這裡的設計：
-  - 只送 relocalization 服務、不切模式 → 狀態永遠停在 RelocalizationNone
-  - 狀態從來不會變成 "Succeed"，跑完就回到 "None"
-  - 車停在路徑起點時，重定位造成的位姿跳變只有 0.33 m，而門檻是 1.0 m
+2026-09-02 在車上量到的：裝置**會**明白地說 `RelocalizationSucceed` 或
+`RelocalizationFailed`。先前以為「它從來不說 Succeed」，是因為當時多加了一條
+「位姿落在示教路徑上就算成功」的證據搶先回傳 —— 裝置還沒開口就先答了，於是
+真正的訊號（包括一次真的 Failed）從來沒被聽見。那條證據已經移除。
 
-所以光靠原本那兩條證據（topic 說 Succeed、位姿跳變），自動流程會一路等到
-逾時。加入第三條：位姿落在這張圖的示教路徑上。
+這裡守的是：判斷必須來自裝置，而且失敗要當成失敗。
 """
 
 import os
 import sys
+import threading
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ros_bridge"))
 
-from aurora_facade import AuroraFacade  # noqa: E402
+from aurora_facade import AuroraError, AuroraFacade  # noqa: E402
 
 
 class FakeRos:
-    def __init__(self, poses, status="RelocalizationNone"):
+    """狀態依序回傳，模擬裝置 None → Running → 結果 的真實序列。"""
+
+    def __init__(self, statuses, poses=((0.0, 0.0, 0.0),)):
+        self._statuses = list(statuses)
         self._poses = list(poses)
-        self._status = status
-        self.mode_calls = []
         self._t = 0.0
+        self.mode_calls = []
 
     def now(self):
         self._t += 0.05
@@ -53,62 +55,57 @@ class FakeRos:
         return True
 
     def get_relocalization_status(self):
-        return self._status
+        return self._statuses.pop(0) if len(self._statuses) > 1 else self._statuses[0]
 
     def set_map_mode(self, updating, localizing):
         self.mode_calls.append((updating, localizing))
         return True
 
 
+def facade_for(ros):
+    facade = AuroraFacade.__new__(AuroraFacade)
+    facade.ros = ros
+    facade.log = lambda *_: None
+    facade.plan_loader = None
+    facade._lock = threading.Lock()
+    facade._localized = False
+    facade._loaded_leg = None
+    return facade
+
+
 class RelocalizationEvidence(unittest.TestCase):
-    def _facade(self, ros):
-        facade = AuroraFacade.__new__(AuroraFacade)
-        facade.ros = ros
-        facade.log = lambda *_: None
-        facade.plan_loader = None
-        import threading
-        facade._lock = threading.Lock()
-        facade._localized = False
-        facade._loaded_leg = None
-        return facade
+    def test_the_device_saying_it_succeeded_is_what_counts(self):
+        ros = FakeRos(["RelocalizationNone", "RelocalizationRunning", "RelocalizationSucceed"])
 
-    def test_a_pose_on_the_taught_path_counts_as_localized(self):
-        """實測的情況：狀態一直是 None、跳變只有 0.33 m。"""
-        ros = FakeRos(poses=[(0.0, 0.0, 0.0), (0.33, 0.0, 0.0)])
-        facade = self._facade(ros)
-
-        result = facade.relocalize(timeout_s=5.0, settled=lambda pose: True)
+        result = facade_for(ros).relocalize(timeout_s=5.0)
 
         self.assertTrue(result["localized"])
-        self.assertEqual(result["evidence"], "on_plan")
+        self.assertEqual(result["evidence"], "topic")
 
-    def test_a_pose_nowhere_near_the_path_is_not_accepted(self):
-        """不在路徑上，就只剩原本的證據 —— 而它們都不成立，所以要逾時。"""
-        from aurora_facade import AuroraError
-
-        ros = FakeRos(poses=[(0.0, 0.0, 0.0)])
-        facade = self._facade(ros)
+    def test_a_failure_is_a_failure_and_is_not_talked_around(self):
+        """實測過一次真的 RelocalizationFailed。那時不能繼續開。"""
+        ros = FakeRos(["RelocalizationNone", "RelocalizationRunning", "RelocalizationFailed"])
 
         with self.assertRaises(AuroraError) as caught:
-            facade.relocalize(timeout_s=1.0, settled=lambda pose: False)
+            facade_for(ros).relocalize(timeout_s=5.0)
+        self.assertEqual(caught.exception.code, "RELOCALIZATION_FAILED")
+
+    def test_a_pose_that_jumped_far_still_rescues_a_missed_message(self):
+        """topic 那則訊息真的被漏掉時的備援，門檻是 POSE_JUMP_M。"""
+        ros = FakeRos(["RelocalizationNone"], poses=[(0.0, 0.0, 0.0), (5.0, 0.0, 0.0)])
+
+        self.assertEqual(facade_for(ros).relocalize(timeout_s=5.0)["evidence"], "pose_jump")
+
+    def test_sitting_still_with_no_word_from_the_device_times_out(self):
+        """
+        沒有結果就是沒有結果。位姿在路徑附近不能拿來當定位成功 —— 車停在某段
+        起點時，一個沒定位、停在座標原點的位姿看起來一模一樣。
+        """
+        ros = FakeRos(["RelocalizationNone"], poses=[(0.0, 0.0, 0.0)])
+
+        with self.assertRaises(AuroraError) as caught:
+            facade_for(ros).relocalize(timeout_s=1.0)
         self.assertEqual(caught.exception.code, "RELOCALIZATION_TIMEOUT")
-
-    def test_a_big_jump_still_counts_when_there_is_no_plan(self):
-        """沒有 plan 可比對時，原本的跳變證據不能失效。"""
-        ros = FakeRos(poses=[(0.0, 0.0, 0.0), (5.0, 0.0, 0.0)])
-        facade = self._facade(ros)
-
-        result = facade.relocalize(timeout_s=5.0, settled=None)
-
-        self.assertEqual(result["evidence"], "pose_jump")
-
-    def test_the_status_topic_still_wins_when_it_speaks(self):
-        ros = FakeRos(poses=[(0.0, 0.0, 0.0)], status="RelocalizationSucceed")
-        facade = self._facade(ros)
-
-        result = facade.relocalize(timeout_s=5.0, settled=lambda pose: False)
-
-        self.assertEqual(result["evidence"], "topic")
 
 
 if __name__ == "__main__":
