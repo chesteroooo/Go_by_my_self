@@ -46,6 +46,7 @@ from aurora_facade import (  # noqa: E402
     LegRegistry,
     RelocalizationLatch,
 )
+from pose_on_plan import project_pose_onto_plan  # noqa: E402
 from protocol import SOCKET_PATH  # noqa: E402
 from route_follower import RouteFollower  # noqa: E402
 from server import BridgeServer  # noqa: E402
@@ -244,10 +245,14 @@ class RealBackend:
     """BridgeServer 的 backend。組合 Aurora 準備與循跡執行。"""
 
     def __init__(self, ros, follower, aurora, wheels_off_ack, log=print,
-                 can_drive_real_vehicle=True):
+                 can_drive_real_vehicle=True, plan_loader=None):
         self.ros = ros
         self.follower = follower
         self.aurora = aurora
+        # 停著的車要把位姿換算成里程，得讀那一段的示教路徑。讀一次就留著 ——
+        # 一張 plan 有數百個航點，每次遙測都重讀是白費的。
+        self.plan_loader = plan_loader
+        self._plans = {}
         self.wheels_off_ack = wheels_off_ack
         # ★ 可驗證的事實，不是人的保證：
         #   cmd_vel 沒有指向底盤訂閱的那個 topic 時，這個 bridge 物理上
@@ -358,9 +363,47 @@ class RealBackend:
         health["speedFeedback"] = self.ros.get_speed() is not None
         return health
 
+    def _idle_position(self, pose):
+        """
+        沒有在跑 leg 時，車仍然停在某個地方。用目前載入那張圖的示教路徑把位姿
+        換算成里程 —— 沒有這個，車子只要沒在送件，網站地圖上就找不到它。
+
+        載入的是哪一張圖決定了位姿屬於哪個座標系，所以只能用那一段的 plan。
+        位姿離那條路徑太遠就回 None：猜一個位置比說不知道更糟。
+        """
+        loaded_leg = self.aurora.status().get("loadedLeg")
+        if pose is None or not loaded_leg or self.plan_loader is None:
+            return None
+        plan = self._plans.get(loaded_leg)
+        if plan is None:
+            try:
+                plan = self.plan_loader(loaded_leg)
+            except Exception as error:
+                self.log("[bridge] cannot read the plan for %s: %r" % (loaded_leg, error))
+                self._plans[loaded_leg] = (None, None)
+                return None
+            self._plans[loaded_leg] = plan
+        waypoints, cumulative = plan
+        if waypoints is None:
+            return None
+        placed = project_pose_onto_plan(waypoints, cumulative, pose[0], pose[1])
+        if placed is None:
+            return None
+        return loaded_leg, placed
+
     def telemetry(self):
         status = self.follower.status()
         pose, pose_age = self.ros.get_pose()
+        leg_id, leg_progress, lateral_m = status["legId"], status["progress"], status["lateralM"]
+        if not status["running"]:
+            # 跑完的 leg 不該一直回報進度（那會讓伺服器以為還在跑），但停著的車
+            # 該回報它在哪。兩者的差別是 vehicleState，不是有沒有位置。
+            idle = self._idle_position(pose)
+            if idle is None:
+                leg_id, leg_progress, lateral_m = None, None, None
+            else:
+                leg_id, placed = idle
+                leg_progress, lateral_m = placed["progress"], placed["lateralM"]
         return {
             "vehicleState": status["state"],
             "speedMps": abs(self.ros.get_speed() or 0.0),
@@ -368,9 +411,9 @@ class RealBackend:
                      if pose is not None else None),
             "poseAgeS": None if pose is None else round(pose_age, 3),
             "batteryVoltageV": self.ros.get_voltage(),
-            "legId": status["legId"],
-            "legProgress": status["progress"],
-            "lateralM": status["lateralM"],
+            "legId": leg_id,
+            "legProgress": leg_progress,
+            "lateralM": lateral_m,
             "localized": self.aurora.status()["localized"],
         }
 
@@ -428,7 +471,8 @@ def main():
         log("[bridge] cmd_vel is %r, not %r — this bridge CANNOT drive the base."
             % (CMD_VEL_TOPIC, REAL_CMD_VEL))
     backend = RealBackend(ros, follower, aurora, wheels_off, log=log,
-                          can_drive_real_vehicle=can_drive)
+                          can_drive_real_vehicle=can_drive,
+                          plan_loader=lambda leg_id: load_plan(str(registry.plan_path(leg_id))))
 
     socket_path = os.environ.get("GBM_BRIDGE_SOCKET", SOCKET_PATH)
     # ★ 實機**絕不**接受 SIM_* 合成 leg —— 那沒有對應的 .stcm
