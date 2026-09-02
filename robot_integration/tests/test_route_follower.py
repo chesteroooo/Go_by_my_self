@@ -109,7 +109,8 @@ class FakePursuit:
                           "resnap": False}
 
 
-def build(ros, pursuit=None, cumulative=None, max_travel_m=None):
+def build(ros, pursuit=None, cumulative=None, max_travel_m=None,
+          on_pose_untrusted=None):
     pursuit = pursuit or FakePursuit()
     cumulative = cumulative if cumulative is not None else list(range(100))
     follower = RouteFollower(
@@ -117,7 +118,8 @@ def build(ros, pursuit=None, cumulative=None, max_travel_m=None):
         pure_pursuit_factory=lambda wp, cum: pursuit,
         plan_loader=lambda leg_id: ([(0, 0)], cumulative),
         log=QUIET,
-        max_travel_m=max_travel_m)
+        max_travel_m=max_travel_m,
+        on_pose_untrusted=on_pose_untrusted)
     return follower, pursuit
 
 
@@ -376,3 +378,48 @@ class PlanLoading(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class PoseTrustIsSeparateFromStopping(unittest.TestCase):
+    """
+    ★ 「車停下來了」與「我不知道車在哪」是兩件事。
+
+    2026-09-02 真車實測：操作者在網站上按取消，bridge 順手把 Aurora 的
+    localized 歸零，於是之後每一筆遙測的 quality 都是 invalid，網站在地圖上
+    再也找不到車 —— 而按下取消的那一刻橫向偏差只有 0.06 m，位姿好得很。
+    """
+
+    def test_an_operator_cancel_does_not_declare_the_pose_untrustworthy(self):
+        ros = FakeRos(speed=0.0)
+        called = []
+        follower, _ = build(ros, pursuit=FakePursuit(steps_to_goal=500),
+                            on_pose_untrusted=lambda: called.append(True))
+        follower.start_leg("A_D")
+        self.assertTrue(wait_for_commands(ros, count=3))
+        follower.request_cancel()
+        wait_done(follower)
+
+        self.assertEqual(follower.status()["errorCode"], "COMMAND_CANCELLED_SAFE")
+        self.assertEqual(called, [], "cancelling a delivery says nothing about localization")
+
+    def test_a_sustained_lateral_excursion_does_declare_it(self):
+        """車以為自己在路徑上、實際持續離很遠 —— 那才是重定位定錯了。"""
+        ros = FakeRos(speed=0.0)
+        called = []
+        follower, _ = build(ros, pursuit=FakePursuit(steps_to_goal=500, lateral=99.0),
+                            on_pose_untrusted=lambda: called.append(True))
+        follower.start_leg("A_D")
+        wait_done(follower)
+
+        self.assertEqual(follower.status()["errorCode"], "OFF_ROUTE")
+        self.assertEqual(called, [True])
+
+    def test_reaching_the_goal_does_not_declare_it(self):
+        ros = FakeRos(speed=0.0)
+        called = []
+        follower, _ = build(ros, on_pose_untrusted=lambda: called.append(True))
+        follower.start_leg("A_B")
+        wait_done(follower)
+
+        self.assertEqual(follower.status()["outcome"], "completed")
+        self.assertEqual(called, [])

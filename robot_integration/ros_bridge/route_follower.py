@@ -62,11 +62,15 @@ class RouteFollower:
     """
 
     def __init__(self, ros, pure_pursuit_factory, plan_loader, log=print,
-                 max_travel_m=None) -> None:
+                 max_travel_m=None, on_pose_untrusted=None) -> None:
         self.ros = ros
         self._make_pursuit = pure_pursuit_factory
         self._load_plan = plan_loader
         self.log = log
+        # OFF_ROUTE 時通知上層「位姿不可信」。這是 aurora.invalidate() 唯一
+        # 正當的觸發點 —— 之前它掛在 cancel 上，於是操作者按一次取消就等於
+        # 宣告自己不知道車在哪。
+        self._on_pose_untrusted = on_pose_untrusted
         # 有人在旁邊監督的短距離測試用：走滿這個距離就安全停車。
         # 距離從**車出發的地方**起算，不是從 plan 的原點 —— 車可能已經在
         # 這段路徑的中間（實測開機時就在 A_D 的 2.7 m 處），從原點算會少走。
@@ -282,6 +286,14 @@ class RouteFollower:
         self._verify_stopped()
         self._set(state="safe_stopped", outcome="failed", error_code=error_code)
         self.log("[follower] safe-stopped (%s)" % error_code)
+        # 只有 OFF_ROUTE 是「位姿不可信」的證據：車以為自己在路徑上，實際卻
+        # 持續離得很遠 —— 那多半是重定位定到了錯的地方。其他的停車原因
+        # （操作者取消、ROS 關閉）都沒有說位姿有問題。
+        if error_code == "OFF_ROUTE" and self._on_pose_untrusted is not None:
+            try:
+                self._on_pose_untrusted()
+            except Exception as error:      # 回報位姿失效失敗不該蓋掉停車這件事
+                self.log("[follower] on_pose_untrusted raised %r" % (error,))
 
     # ------------------------------------------------------------ 取消
     def request_cancel(self) -> dict:

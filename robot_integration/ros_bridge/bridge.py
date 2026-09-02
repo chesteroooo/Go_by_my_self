@@ -402,7 +402,13 @@ class RealBackend:
     def cancel(self):
         # prepare 期間的 cancel 也要生效 —— 換圖／重定位可能還要幾十秒
         self._prepare_cancelled.set()
-        self.aurora.invalidate()
+        # ★ 這裡**不**呼叫 aurora.invalidate()。取消送件說的是「別送了」，
+        #   不是「我不知道自己在哪」—— 2026-09-02 真車實測，按下取消的那一刻
+        #   橫向偏差只有 0.06 m，位姿好得很。原本在這裡歸零 localized 的後果：
+        #   之後每一筆遙測的 quality 都是 invalid，網站從此在地圖上找不到車，
+        #   而且下一次派車會被迫重跑 60–80 秒的換圖＋重定位（圖資中心的重定位
+        #   本來就會間歇失敗，等於讓取消一次就提高下一次出不了門的機率）。
+        #   真的該讓位姿失效的是 OFF_ROUTE，那條線接在 follower 上。
         return self.follower.request_cancel()
 
     def status(self):
@@ -606,7 +612,8 @@ def main():
         pure_pursuit_factory=lambda wp, cum: PurePursuit(wp, cum),
         plan_loader=plan_loader,
         log=log,
-        max_travel_m=supervised_m)
+        max_travel_m=supervised_m,
+        on_pose_untrusted=aurora.invalidate)
     can_drive = CMD_VEL_TOPIC == REAL_CMD_VEL
     if not can_drive:
         log("[bridge] cmd_vel is %r, not %r — this bridge CANNOT drive the base."
