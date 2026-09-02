@@ -206,6 +206,33 @@ class RosContext:
             self.log("[bridge] relocalization service call failed: %r" % (error,))
             return False
 
+    def set_map_mode(self, updating, localizing):
+        """
+        建圖模式 / 定位模式。實測（2026-09-02，圖資中心）：只送 relocalization
+        服務而不切模式，狀態會一直停在 RelocalizationNone —— 服務回 success，
+        但什麼都不會發生。要關掉建圖、打開定位，重定位才會真的跑起來。
+        """
+        try:
+            from slamware_ros_sdk.msg import (MapKind, SetMapLocalizationRequest,
+                                              SetMapUpdateRequest)
+        except ImportError:
+            return False
+        sent = True
+        for topic, message in (
+            ("/set_map_update", SetMapUpdateRequest(enabled=bool(updating), kind=MapKind(kind=0))),
+            ("/set_map_localization", SetMapLocalizationRequest(enabled=bool(localizing))),
+        ):
+            publisher = self.rospy.Publisher(AURORA_NS + topic, type(message), queue_size=1, latch=True)
+            deadline = time.time() + 3.0
+            while publisher.get_num_connections() == 0 and time.time() < deadline:
+                time.sleep(0.1)
+            if publisher.get_num_connections() == 0:
+                self.log("[bridge] nobody is listening on %s" % topic)
+                sent = False
+            publisher.publish(message)
+        time.sleep(1.0)
+        return sent
+
     def load_map(self, path):
         try:
             from slamware_ros_sdk.srv import SyncSetStcm
@@ -469,7 +496,8 @@ def main():
         pure_pursuit_factory=lambda wp, cum: PurePursuit(wp, cum),
         plan_loader=lambda leg_id: load_plan(str(registry.plan_path(leg_id))),
         log=log)
-    aurora = AuroraFacade(ros, registry, log=log)
+    aurora = AuroraFacade(ros, registry, log=log,
+                          plan_loader=lambda leg_id: load_plan(str(registry.plan_path(leg_id))))
     can_drive = CMD_VEL_TOPIC == REAL_CMD_VEL
     if not can_drive:
         log("[bridge] cmd_vel is %r, not %r — this bridge CANNOT drive the base."

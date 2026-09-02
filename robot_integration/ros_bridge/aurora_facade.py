@@ -142,7 +142,9 @@ def _sha256_file(path: Path) -> str:
 
 
 class AuroraFacade:
-    def __init__(self, ros, registry: LegRegistry, log=print) -> None:
+    def __init__(self, ros, registry: LegRegistry, log=print, plan_loader=None) -> None:
+        # 有 plan 才判斷得出「位姿在不在這條路上」。沒有就退回原本的證據。
+        self.plan_loader = plan_loader
         self.ros = ros
         self.registry = registry
         self.log = log
@@ -185,10 +187,20 @@ class AuroraFacade:
             self._localized = False
             self._loaded_leg = None
 
+        # 上傳前先停建圖：裝置一邊建圖一邊接收存好的地圖，實測會失敗。
+        setter = getattr(self.ros, "set_map_mode", None)
+        if setter is not None:
+            setter(updating=False, localizing=False)
+
         self.log("[aurora] loading %s (60-80s; pose pauses during load)" % path.name)
         deadline = self.ros.now() + MAP_LOAD_TIMEOUT_S
         if not self.ros.load_map(str(path)):
             raise AuroraError("MAP_LOAD_FAILED", "sync_set_stcm rejected %s" % path.name)
+
+        # 載完切到定位模式。少了這一步，relocalization 服務會回 success 但狀態
+        # 永遠停在 RelocalizationNone —— 2026-09-02 在圖資中心實測到的。
+        if setter is not None:
+            setter(updating=False, localizing=True)
 
         # 等位姿恢復發佈，作為載入完成的訊號
         while self.ros.now() < deadline:
@@ -204,7 +216,8 @@ class AuroraFacade:
         raise AuroraError("MAP_LOAD_TIMEOUT", "pose did not resume after loading %s" % path.name)
 
     # ------------------------------------------------------------ 重定位
-    def relocalize(self, timeout_s: float = RELOC_TIMEOUT_S, use_pose_jump: bool = True) -> dict:
+    def relocalize(self, timeout_s: float = RELOC_TIMEOUT_S, use_pose_jump: bool = True,
+                   settled=None) -> dict:
         """
         依 reloc_wait.py 的順序：先訂閱 → 確認接上 → 清殘留 → 送請求 → 等結果。
 
@@ -259,12 +272,16 @@ class AuroraFacade:
             if any(keyword in status for keyword in FAILURE_KEYWORDS):
                 raise AuroraError("RELOCALIZATION_FAILED", "relocalization reported %s" % status)
 
-            if use_pose_jump:
-                pose, _age = self.ros.get_pose()
-                if pose is not None:
-                    jump = ((pose[0] - start_pose[0]) ** 2 + (pose[1] - start_pose[1]) ** 2) ** 0.5
-                    if jump > POSE_JUMP_M:
-                        return self._localized_result("pose_jump", last_status, jump=jump)
+            pose, _age = self.ros.get_pose()
+            if pose is not None and settled is not None and settled(pose):
+                # 位姿落在這張圖的示教路徑上 —— 那是「定位在對的地圖裡」最直接的
+                # 證據，比位姿跳變強：車本來就停在路徑起點時跳變只有幾十公分
+                # （實測 0.33 m，門檻是 1.0 m），光靠跳變會一路等到逾時。
+                return self._localized_result("on_plan", last_status)
+            if use_pose_jump and pose is not None:
+                jump = ((pose[0] - start_pose[0]) ** 2 + (pose[1] - start_pose[1]) ** 2) ** 0.5
+                if jump > POSE_JUMP_M:
+                    return self._localized_result("pose_jump", last_status, jump=jump)
 
             self.ros.sleep(POLL_S)
 
@@ -294,9 +311,29 @@ class AuroraFacade:
             return {"ready": True, "legId": leg_id, "skipped": "already_localized"}
 
         loaded = self.load_map(leg_id)
-        relocalized = self.relocalize()
+        relocalized = self.relocalize(settled=self._on_plan_checker(leg_id))
         return {"ready": True, "legId": leg_id,
                 "mapLoaded": loaded["loaded"], "evidence": relocalized["evidence"]}
+
+    def _on_plan_checker(self, leg_id: str):
+        """
+        回傳一個「這個位姿在不在這段的示教路徑上」的判斷。讀不到 plan 就回
+        None —— 那時只能靠原本的 topic 與跳變證據，不要假裝多知道一件事。
+        """
+        loader = getattr(self, "plan_loader", None)
+        if loader is None:
+            return None
+        try:
+            waypoints, cumulative = loader(leg_id)
+        except Exception as error:
+            self.log("[aurora] no plan for %s, falling back to jump evidence: %r" % (leg_id, error))
+            return None
+        from pose_on_plan import project_pose_onto_plan
+
+        def settled(pose):
+            return project_pose_onto_plan(waypoints, cumulative, pose[0], pose[1]) is not None
+
+        return settled
 
     def invalidate(self) -> None:
         """位姿不可信時呼叫（例如橫向持續超限）。下一次 prepare_leg 會重做重定位。"""
