@@ -46,7 +46,7 @@ from aurora_facade import (  # noqa: E402
     LegRegistry,
     RelocalizationLatch,
 )
-from pose_on_plan import project_pose_onto_plan  # noqa: E402
+from pose_on_plan import MAX_POSE_AGE_S, project_pose_onto_plan  # noqa: E402
 from protocol import SOCKET_PATH  # noqa: E402
 from route_follower import RouteFollower  # noqa: E402
 from server import BridgeServer  # noqa: E402
@@ -363,7 +363,7 @@ class RealBackend:
         health["speedFeedback"] = self.ros.get_speed() is not None
         return health
 
-    def _idle_position(self, pose):
+    def _idle_position(self, pose, pose_age):
         """
         沒有在跑 leg 時，車仍然停在某個地方。用目前載入那張圖的示教路徑把位姿
         換算成里程 —— 沒有這個，車子只要沒在送件，網站地圖上就找不到它。
@@ -373,6 +373,10 @@ class RealBackend:
         """
         loaded_leg = self.aurora.status().get("loadedLeg")
         if pose is None or not loaded_leg or self.plan_loader is None:
+            return None
+        # 舊位姿要當成沒有位姿。換圖期間位姿會停 60–80 秒，掉追蹤時也可能停 ——
+        # 兩種情況下拿最後一筆去報位置，都是把「不知道」講成一個確定的答案。
+        if pose_age is None or pose_age > MAX_POSE_AGE_S:
             return None
         plan = self._plans.get(loaded_leg)
         if plan is None:
@@ -398,7 +402,7 @@ class RealBackend:
         if not status["running"]:
             # 跑完的 leg 不該一直回報進度（那會讓伺服器以為還在跑），但停著的車
             # 該回報它在哪。兩者的差別是 vehicleState，不是有沒有位置。
-            idle = self._idle_position(pose)
+            idle = self._idle_position(pose, pose_age)
             if idle is None:
                 leg_id, leg_progress, lateral_m = None, None, None
             else:

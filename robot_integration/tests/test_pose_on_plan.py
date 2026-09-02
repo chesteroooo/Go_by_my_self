@@ -91,7 +91,7 @@ class IdlePositionReporting(unittest.TestCase):
     先前 legId 只在跑 leg 時才有值，於是車一停下來就從地圖上消失。
     """
 
-    def _backend(self, running, loaded_leg, pose):
+    def _backend(self, running, loaded_leg, pose, pose_age=0.1):
         sys.path.insert(0, os.path.join(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ros_bridge"))
         import bridge
@@ -103,7 +103,7 @@ class IdlePositionReporting(unittest.TestCase):
             "running": running}})()
         aurora = type("A", (), {"status": lambda self: {"loadedLeg": loaded_leg, "localized": True}})()
         ros = type("R", (), {
-            "get_pose": lambda self: (pose, 0.1),
+            "get_pose": lambda self: (pose, pose_age),
             "get_speed": lambda self: 0.0,
             "get_voltage": lambda self: 24.5})()
         backend = bridge.RealBackend.__new__(bridge.RealBackend)
@@ -136,6 +136,29 @@ class IdlePositionReporting(unittest.TestCase):
         backend, _ = self._backend(running=False, loaded_leg=None, pose=(0.0, 0.0, 0.0))
 
         self.assertIsNone(backend.telemetry()["legId"])
+
+    @unittest.skipUnless(os.path.exists(PLAN), "plan_A_B.csv not in this checkout")
+    def test_an_old_pose_is_treated_as_no_pose(self):
+        """
+        get_pose() 記著最後一筆、永遠不過期，而換圖期間位姿會停 60–80 秒。
+        拿那一筆去報位置，等於把車畫在它早就離開的地方。
+        """
+        wp, _ = load_plan(PLAN)
+        backend, _ = self._backend(running=False, loaded_leg="A_B",
+                                   pose=(wp[100][0], wp[100][1], 0.0), pose_age=90.0)
+
+        out = backend.telemetry()
+
+        self.assertIsNone(out["legId"])
+        self.assertEqual(out["poseAgeS"], 90.0)
+
+    @unittest.skipUnless(os.path.exists(PLAN), "plan_A_B.csv not in this checkout")
+    def test_a_pose_from_a_moment_ago_is_still_good(self):
+        wp, _ = load_plan(PLAN)
+        backend, _ = self._backend(running=False, loaded_leg="A_B",
+                                   pose=(wp[100][0], wp[100][1], 0.0), pose_age=1.5)
+
+        self.assertEqual(backend.telemetry()["legId"], "A_B")
 
     @unittest.skipUnless(os.path.exists(PLAN), "plan_A_B.csv not in this checkout")
     def test_a_running_leg_still_reports_the_follower_not_the_pose(self):

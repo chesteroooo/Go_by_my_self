@@ -16,6 +16,12 @@ import numpy as np
 # 那時候「不知道」比「猜一個」誠實，contract 的 route 本來就允許是 null。
 MAX_LATERAL_M = 5.0
 
+# 位姿超過這個秒數就不拿來報位置。get_pose() 會一直記著最後一筆、永遠不過期
+# （對比 get_speed()：回授超過 2 秒就回 None），而換圖期間位姿本來就會停 60–80
+# 秒。少了這道門檻，一筆十分鐘前的位姿照樣會投影出很小的 lateralM，網站就自信
+# 地把車畫在它早就離開的地方。
+MAX_POSE_AGE_S = 5.0
+
 
 def project_pose_onto_plan(wp, cum, x, y, max_lateral_m=MAX_LATERAL_M):
     """
