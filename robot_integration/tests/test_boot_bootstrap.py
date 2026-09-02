@@ -121,3 +121,58 @@ class BootBootstrap(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SupervisedTestGate(unittest.TestCase):
+    """
+    監督測試的閘門：兩個環境變數都要對，距離要在範圍內。
+
+    重點不只是「設錯要擋下來」，而是**擋下來要說出原因**。設了卻安靜失效
+    的話，人會以為車有 20 公尺的上限，而其實根本沒有上限。
+    """
+
+    def _limit(self, **environ):
+        said = []
+        value = bridge.supervised_travel_limit(environ=environ, log=said.append)
+        return value, " ".join(said)
+
+    def test_both_variables_together_give_the_limit(self):
+        value, _ = self._limit(GBM_SUPERVISED_ACK="i-am-beside-the-vehicle",
+                               GBM_SUPERVISED_TEST_M="20")
+        self.assertEqual(value, 20.0)
+
+    def test_neither_variable_means_no_supervised_test(self):
+        value, said = self._limit()
+        self.assertIsNone(value)
+        self.assertEqual(said, "", "saying nothing is right when nothing was asked for")
+
+    def test_a_distance_without_the_acknowledgement_is_refused_out_loud(self):
+        value, said = self._limit(GBM_SUPERVISED_TEST_M="20")
+        self.assertIsNone(value)
+        self.assertIn("GBM_SUPERVISED_ACK", said)
+
+    def test_a_wrong_acknowledgement_is_refused(self):
+        value, said = self._limit(GBM_SUPERVISED_ACK="yes",
+                                  GBM_SUPERVISED_TEST_M="20")
+        self.assertIsNone(value)
+        self.assertIn("GBM_SUPERVISED_ACK", said)
+
+    def test_a_distance_that_is_not_a_number_is_refused(self):
+        value, said = self._limit(GBM_SUPERVISED_ACK="i-am-beside-the-vehicle",
+                                  GBM_SUPERVISED_TEST_M="twenty")
+        self.assertIsNone(value)
+        self.assertIn("not a number", said)
+
+    def test_an_extra_zero_does_not_authorise_the_whole_leg(self):
+        """手滑打成 200 不該變成放行整段路。"""
+        value, said = self._limit(GBM_SUPERVISED_ACK="i-am-beside-the-vehicle",
+                                  GBM_SUPERVISED_TEST_M="200")
+        self.assertIsNone(value)
+        self.assertIn("outside", said)
+
+    def test_zero_and_negative_are_refused(self):
+        for bad in ("0", "-5"):
+            with self.subTest(distance=bad):
+                value, _ = self._limit(GBM_SUPERVISED_ACK="i-am-beside-the-vehicle",
+                                       GBM_SUPERVISED_TEST_M=bad)
+                self.assertIsNone(value)

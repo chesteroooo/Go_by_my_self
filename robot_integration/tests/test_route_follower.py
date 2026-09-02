@@ -92,29 +92,32 @@ class FakeRos:
 class FakePursuit:
     """可控的 pure pursuit 替身。"""
 
-    def __init__(self, steps_to_goal=5, lateral=0.05):
-        self.i_near = 0
+    def __init__(self, steps_to_goal=5, lateral=0.05, start_index=0):
+        # start_index：車不見得從路徑起點出發（真車開機時就在 A_D 的 2.7 m 處）。
+        self.start_index = start_index
+        self.i_near = start_index
         self.steps = 0
         self.steps_to_goal = steps_to_goal
         self.lateral = lateral
 
     def step(self, x, y, yaw):
         self.steps += 1
-        self.i_near = min(self.steps, 99)
+        self.i_near = min(self.start_index + self.steps, 99)
         done = self.steps >= self.steps_to_goal
         return 0.5, 0.1, {"done": done, "lateral": self.lateral,
                           "remain": max(0.0, self.steps_to_goal - self.steps),
                           "resnap": False}
 
 
-def build(ros, pursuit=None, cumulative=None):
+def build(ros, pursuit=None, cumulative=None, max_travel_m=None):
     pursuit = pursuit or FakePursuit()
     cumulative = cumulative if cumulative is not None else list(range(100))
     follower = RouteFollower(
         ros,
         pure_pursuit_factory=lambda wp, cum: pursuit,
         plan_loader=lambda leg_id: ([(0, 0)], cumulative),
-        log=QUIET)
+        log=QUIET,
+        max_travel_m=max_travel_m)
     return follower, pursuit
 
 
@@ -165,6 +168,66 @@ class ReachingGoal(unittest.TestCase):
         wait_done(follower)
         self.assertTrue(all(v >= 0.0 for v, _ in ros.commands),
                         "safe-stop and driving must never command reverse")
+
+
+class SupervisedTravelLimit(unittest.TestCase):
+    """
+    有人站在車旁的短距離測試：走滿設定的公尺數就安全停車。
+
+    cumulative = range(100)，所以 cumulative[i_near] 就是「第幾公尺」。
+    """
+
+    def test_it_stops_after_the_configured_distance(self):
+        ros = FakeRos(speed=0.0)
+        # steps_to_goal 遠大於上限 —— 這一段不會被走完
+        follower, _ = build(ros, pursuit=FakePursuit(steps_to_goal=500),
+                            max_travel_m=5.0)
+        follower.start_leg("A_D")
+        self.assertTrue(wait_done(follower))
+
+        status = follower.status()
+        self.assertEqual(status["errorCode"], "SUPERVISED_TRAVEL_LIMIT")
+        self.assertEqual(status["state"], "safe_stopped")
+        self.assertEqual(ros.last_command, (0.0, 0.0))
+        self.assertGreater(ros.zero_commands, 10, "safe-stop must keep publishing zero")
+
+    def test_hitting_the_limit_is_not_reported_as_completed(self):
+        """
+        回報 completed 等於告訴伺服器車到站了 —— 它會把車的位置記成終點站，
+        而車其實只走了 20 公尺。這個錯誤會一路傳到下一次派車挑錯地圖。
+        """
+        ros = FakeRos(speed=0.0)
+        follower, _ = build(ros, pursuit=FakePursuit(steps_to_goal=500),
+                            max_travel_m=5.0)
+        follower.start_leg("A_D")
+        wait_done(follower)
+
+        self.assertEqual(follower.status()["outcome"], "failed")
+        self.assertNotEqual(follower.status()["state"], "at_stop")
+
+    def test_the_distance_is_measured_from_where_the_vehicle_started(self):
+        """
+        車開機時就已經在 A_D 的 2.7 m 處。從 plan 原點起算的話，設 20 m
+        只會走 17.3 m —— 少走的那一段正是操作者以為自己買到的餘裕。
+        """
+        ros = FakeRos(speed=0.0)
+        pursuit = FakePursuit(steps_to_goal=500, start_index=30)
+        follower, _ = build(ros, pursuit=pursuit, max_travel_m=5.0)
+        follower.start_leg("A_D")
+        self.assertTrue(wait_done(follower))
+
+        # 從第 30 公尺出發、走 5 公尺 → 停在 35 公尺附近，而不是 5 公尺處
+        self.assertGreaterEqual(pursuit.i_near, 35)
+        self.assertLess(pursuit.i_near, 38)
+
+    def test_without_a_limit_the_leg_still_runs_to_the_goal(self):
+        """沒設上限時行為必須完全不變。"""
+        ros = FakeRos(speed=0.0)
+        follower, _ = build(ros)
+        follower.start_leg("A_B")
+        self.assertTrue(wait_done(follower))
+
+        self.assertEqual(follower.status()["outcome"], "completed")
 
 
 class SafeStopFailure(unittest.TestCase):

@@ -61,11 +61,16 @@ class RouteFollower:
     request_cancel 可能同時被 bridge 的請求執行緒或 deadman 呼叫。
     """
 
-    def __init__(self, ros, pure_pursuit_factory, plan_loader, log=print) -> None:
+    def __init__(self, ros, pure_pursuit_factory, plan_loader, log=print,
+                 max_travel_m=None) -> None:
         self.ros = ros
         self._make_pursuit = pure_pursuit_factory
         self._load_plan = plan_loader
         self.log = log
+        # 有人在旁邊監督的短距離測試用：走滿這個距離就安全停車。
+        # 距離從**車出發的地方**起算，不是從 plan 的原點 —— 車可能已經在
+        # 這段路徑的中間（實測開機時就在 A_D 的 2.7 m 處），從原點算會少走。
+        self.max_travel_m = max_travel_m
 
         self._lock = threading.Lock()
         self._cancel = threading.Event()
@@ -142,6 +147,7 @@ class RouteFollower:
     def _run_leg(self, leg_id, waypoints, cumulative) -> None:
         pursuit = self._make_pursuit(waypoints, cumulative)
         first_pose_at = None
+        arc_at_start = None
         consecutive_bad = 0
         lateral_hold_ticks = max(int(LATERAL_HOLD_S * RATE_HZ), 1)
         period = 1.0 / RATE_HZ
@@ -178,6 +184,19 @@ class RouteFollower:
                 self._set(lateral=info["lateral"], remain=info["remain"],
                           progress=self._progress_from(pursuit, cumulative))
 
+                # ★ 監督測試的距離上限。放在 publish_cmd 之前 —— 先確定不再
+                #   下速度指令，再收尾。到達上限**不是** completed：這一段
+                #   並沒有走完，回報完成會讓伺服器以為車到站了。
+                if self.max_travel_m is not None:
+                    arc = self._arc_from(pursuit, cumulative)
+                    if arc_at_start is None:
+                        arc_at_start = arc
+                    travelled = arc - arc_at_start
+                    if travelled >= self.max_travel_m:
+                        self.log("[follower] supervised limit: travelled %.1f m of %s -> stop"
+                                 % (travelled, leg_id))
+                        return self._finish_safe_stop("SUPERVISED_TRAVEL_LIMIT")
+
                 if info["lateral"] > MAX_LATERAL:
                     consecutive_bad += 1
                     within_grace = (self.ros.now() - first_pose_at) < START_GRACE_S
@@ -211,6 +230,13 @@ class RouteFollower:
                           error_code="FOLLOWER_EXECUTION_FAILED")
             except SafeStopFailed:
                 self._set(state="fault", outcome="failed", error_code=SafeStopFailed.code)
+
+    def _arc_from(self, pursuit, cumulative) -> float:
+        """目前最近航點的累積里程（公尺）。讀不到就回 0，交給呼叫端判斷。"""
+        try:
+            return float(cumulative[pursuit.i_near])
+        except Exception:
+            return 0.0
 
     def _progress_from(self, pursuit, cumulative) -> float:
         try:

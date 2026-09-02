@@ -102,12 +102,13 @@ def registry_with(status):
 
 
 def backend(mapping="unapproved", wheels_off=False, aurora_fails=None,
-            can_drive=True):
+            can_drive=True, supervised_travel_m=None):
     registry = registry_with(mapping)
     follower = FakeFollower()
     aurora = FakeAurora(registry, fails_with=aurora_fails)
     return (RealBackend(FakeRos(), follower, aurora, wheels_off, log=QUIET,
-                        can_drive_real_vehicle=can_drive),
+                        can_drive_real_vehicle=can_drive,
+                        supervised_travel_m=supervised_travel_m),
             follower, aurora)
 
 
@@ -177,6 +178,24 @@ class WheelsOffGate(unittest.TestCase):
         self.assertTrue(instance.start_leg("A_B")["accepted"])
         wait_prepared(instance)
         self.assertEqual(follower.started, ["A_B"])
+
+    def test_a_supervised_distance_limit_permits_the_leg(self):
+        """
+        輪子在地上、有人站在旁邊、距離有上限 —— 這既不是完整簽核，也不是
+        「輪子離地」。硬把它塞進 wheels-off 等於在紀錄裡寫下一句假話。
+        """
+        instance, follower, _ = backend(supervised_travel_m=20.0)
+        self.assertTrue(instance.start_leg("A_D")["accepted"])
+        wait_prepared(instance)
+        self.assertEqual(follower.started, ["A_D"])
+
+    def test_no_limit_and_no_acknowledgement_is_still_refused(self):
+        """新出口不能變成「未簽核也能跑」的側門。"""
+        instance, follower, _ = backend(supervised_travel_m=None)
+        result = instance.start_leg("A_D")
+        self.assertFalse(result["accepted"])
+        self.assertEqual(result["errorCode"], "PHYSICAL_MAPPING_UNAPPROVED")
+        self.assertEqual(follower.started, [])
 
     def test_approved_mapping_permits_the_leg(self):
         instance, follower, _ = backend(mapping="approved")

@@ -60,6 +60,49 @@ VOLTAGE_TOPIC = os.environ.get("VOLTAGE_TOPIC", "/PowerVoltage")
 WHEELS_OFF_ACK = "i-confirm-wheels-are-off"
 TOPIC_WAIT_S = 15.0
 
+# ---------------------------------------------------------------- 監督測試
+# mapping 還沒簽核，但有人站在車旁邊、要讓車在地上走一小段。
+#
+# 既有的兩個出口都不誠實描述這件事：mappingStatus=approved 是「整段路都驗過
+# 了」，而 GBM_UNAPPROVED_WHEELS_OFF 字面上就是「輪子離地」—— 車在地上跑時
+# 設它等於在紀錄裡說謊。所以這裡是第三個、明講的出口：**有人監督、且有硬性
+# 距離上限**。
+#
+# 兩個環境變數都要給，都沒有預設、都不從檔案讀：
+#     GBM_SUPERVISED_ACK=i-am-beside-the-vehicle
+#     GBM_SUPERVISED_TEST_M=20
+# 距離另外有上限，避免手滑多打一個零就變成放行整段路。
+SUPERVISED_ACK = "i-am-beside-the-vehicle"
+SUPERVISED_MAX_M = 50.0
+
+
+def supervised_travel_limit(environ=None, log=print):
+    """
+    回傳監督測試的距離上限（公尺），沒有設定就回 None。
+
+    設錯（只給一個、距離不是數字、超過上限）一律回 None 並說出原因 ——
+    「設了但沒生效」若安靜發生，人會以為有上限而其實沒有。
+    """
+    environ = os.environ if environ is None else environ
+    raw = (environ.get("GBM_SUPERVISED_TEST_M") or "").strip()
+    ack = (environ.get("GBM_SUPERVISED_ACK") or "").strip()
+    if not raw and not ack:
+        return None
+    if ack != SUPERVISED_ACK:
+        log("[bridge] GBM_SUPERVISED_TEST_M ignored: GBM_SUPERVISED_ACK must be %r"
+            % SUPERVISED_ACK)
+        return None
+    try:
+        metres = float(raw)
+    except ValueError:
+        log("[bridge] supervised test ignored: GBM_SUPERVISED_TEST_M=%r is not a number" % raw)
+        return None
+    if not 0.0 < metres <= SUPERVISED_MAX_M:
+        log("[bridge] supervised test ignored: %.1f m is outside (0, %.0f] m"
+            % (metres, SUPERVISED_MAX_M))
+        return None
+    return metres
+
 
 class RosContext:
     """所有 rospy 互動集中在這裡。上層邏輯都不 import rospy。"""
@@ -272,7 +315,8 @@ class RealBackend:
     """BridgeServer 的 backend。組合 Aurora 準備與循跡執行。"""
 
     def __init__(self, ros, follower, aurora, wheels_off_ack, log=print,
-                 can_drive_real_vehicle=True, plan_loader=None):
+                 can_drive_real_vehicle=True, plan_loader=None,
+                 supervised_travel_m=None):
         self.ros = ros
         self.follower = follower
         self.aurora = aurora
@@ -281,6 +325,9 @@ class RealBackend:
         self.plan_loader = plan_loader
         self._plans = {}
         self.wheels_off_ack = wheels_off_ack
+        # 有人監督的短距離測試。是距離（公尺）而不是布林 —— 「可以動」和
+        # 「可以動多遠」是同一個決定，分開存會讓兩者有機會不一致。
+        self.supervised_travel_m = supervised_travel_m
         # ★ 可驗證的事實，不是人的保證：
         #   cmd_vel 沒有指向底盤訂閱的那個 topic 時，這個 bridge 物理上
         #   就不可能驅動車輛，所以不需要 wheels-off 確認。
@@ -298,6 +345,9 @@ class RealBackend:
         if not self.can_drive_real_vehicle:
             return True
         if self.aurora.registry.mapping_status == "approved":
+            return True
+        # 有人在旁邊、而且距離有上限 —— follower 會在走滿之後安全停車。
+        if self.supervised_travel_m is not None:
             return True
         return self.wheels_off_ack
 
@@ -550,18 +600,25 @@ def main():
         sys.stderr.write("Refusing to start — a wrong topic name must fail loudly.\n")
         return 1
 
+    supervised_m = supervised_travel_limit(log=log)
     follower = RouteFollower(
         ros,
         pure_pursuit_factory=lambda wp, cum: PurePursuit(wp, cum),
         plan_loader=plan_loader,
-        log=log)
+        log=log,
+        max_travel_m=supervised_m)
     can_drive = CMD_VEL_TOPIC == REAL_CMD_VEL
     if not can_drive:
         log("[bridge] cmd_vel is %r, not %r — this bridge CANNOT drive the base."
             % (CMD_VEL_TOPIC, REAL_CMD_VEL))
+    if supervised_m is not None:
+        log("[bridge] SUPERVISED TEST: legs stop after %.1f m of travel "
+            "(mappingStatus=%s). A person must be beside the vehicle."
+            % (supervised_m, registry.mapping_status))
     backend = RealBackend(ros, follower, aurora, wheels_off, log=log,
                           can_drive_real_vehicle=can_drive,
-                          plan_loader=plan_loader)
+                          plan_loader=plan_loader,
+                          supervised_travel_m=supervised_m)
 
     socket_path = os.environ.get("GBM_BRIDGE_SOCKET", SOCKET_PATH)
     # ★ 實機**絕不**接受 SIM_* 合成 leg —— 那沒有對應的 .stcm
