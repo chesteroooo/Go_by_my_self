@@ -1,0 +1,14 @@
+[Unit]
+Description=GBM roscore
+After=network.target
+
+[Service]
+Type=simple
+User=wheeltec
+Environment=ROS_MASTER_URI=http://localhost:11311
+ExecStart=/bin/bash -lc 'source /opt/ros/noetic/setup.bash && exec roscore'
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

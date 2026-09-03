@@ -1,0 +1,29 @@
+[Unit]
+Description=GBM control-plane agent
+After=gbm-bridge.service
+Requires=gbm-bridge.service
+
+[Service]
+Type=simple
+User=wheeltec
+WorkingDirectory=/home/wheeltec/Go_by_my_self/robot_integration
+EnvironmentFile=/home/wheeltec/.config/gbm/vehicle.env
+EnvironmentFile=/home/wheeltec/.config/gbm/token.env
+Environment=GBM_BRIDGE_SOCKET=/tmp/gbm-ros-bridge.sock
+Environment=PYTHON_AGENT_ADAPTER=bridge-socket
+# bridge 開機要先載圖 + 重定位（實測約 65 秒）才會開 socket。不等就連不上，
+# agent 會 Connection refused 然後整支退出 —— 車看起來起來了，其實沒有人在
+# 收派車指令。測「連得上」而不是「檔案在」：crash 之後 socket 檔案會留下來。
+ExecStartPre=/bin/bash -c 'for i in $(seq 1 90); do python3 -c "import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(2); sys.exit(0 if not s.connect_ex(\"/tmp/gbm-ros-bridge.sock\") else 1)" && exit 0; sleep 5; done; echo "bridge socket never became live" >&2; exit 1'
+ExecStart=/home/wheeltec/.local/py312/bin/python3 -u agent/agent.py
+# 預設的 90 秒啟動逾時對這裡太短：ExecStartPre 要等 bridge 載圖 + 重定位，
+# 實測 65 秒起跳，而重定位在圖資中心會失敗重試（今天三次失敗一次），
+# 一次成功可能是好幾輪之後。逾時砍掉的是正在正常進行的開機。
+TimeoutStartSec=600
+Restart=always
+RestartSec=10
+StandardOutput=append:/home/wheeltec/gbm-agent.log
+StandardError=append:/home/wheeltec/gbm-agent.log
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,18 @@
+[Unit]
+Description=GBM Aurora visual SLAM
+After=gbm-roscore.service
+Requires=gbm-roscore.service
+
+[Service]
+Type=simple
+User=wheeltec
+Environment=ROS_MASTER_URI=http://localhost:11311
+# Aurora 走乙太網路 192.168.11.1。網線鬆掉或裝置沒電時這個節點會活著但抓不到
+# 裝置，載圖會以 MAP_LOAD_FAILED 收場 —— 所以先等鏈路真的通再啟動。
+ExecStartPre=/bin/bash -c 'for i in $(seq 1 30); do ping -c1 -W1 192.168.11.1 >/dev/null 2>&1 && exit 0; sleep 2; done; echo "Aurora 192.168.11.1 unreachable" >&2; exit 1'
+ExecStart=/bin/bash -lc 'source /opt/ros/noetic/setup.bash && source /home/wheeltec/aurora_ros/devel/setup.bash && exec roslaunch /home/wheeltec/Go_by_my_self/Detect/new_detect/aurora/aurora_slam.launch'
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

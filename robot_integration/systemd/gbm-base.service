@@ -1,0 +1,16 @@
+[Unit]
+Description=GBM wheeltec base driver (/odom, /PowerVoltage)
+# 底盤節點訂閱 /cmd_vel。它自己不會產生運動 —— 沒有人發指令它就停著。
+After=gbm-roscore.service
+Requires=gbm-roscore.service
+
+[Service]
+Type=simple
+User=wheeltec
+Environment=ROS_MASTER_URI=http://localhost:11311
+ExecStart=/bin/bash -lc 'source /opt/ros/noetic/setup.bash && source /home/wheeltec/wheeltec_robot/devel/setup.bash && exec roslaunch turn_on_wheeltec_robot turn_on_wheeltec_robot.launch'
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,31 @@
+[Unit]
+Description=GBM ros_bridge (telemetry only; cannot drive the base)
+After=gbm-aurora.service gbm-base.service
+Requires=gbm-aurora.service gbm-base.service
+
+[Service]
+Type=simple
+User=wheeltec
+WorkingDirectory=/home/wheeltec/Go_by_my_self/robot_integration
+EnvironmentFile=/home/wheeltec/.config/gbm/vehicle.env
+EnvironmentFile=/home/wheeltec/.config/gbm/token.env
+# 車停在哪一段的起點。開機時 bootstrap_pose 會載那張圖、重定位，並驗證位姿
+# 真的落在起點附近 —— 猜錯會被拒絕，不會安靜地用錯的座標系跑下去。
+EnvironmentFile=/home/wheeltec/.config/gbm/boot.env
+Environment=ROS_MASTER_URI=http://localhost:11311
+Environment=GBM_BRIDGE_SOCKET=/tmp/gbm-ros-bridge.sock
+# ★ 開機一律遙測模式：cmd_vel 指向沒人訂閱的 topic，底盤物理上收不到指令。
+#   要讓車能動，是一個要有人在場才該做的決定 —— 用 scripts/start_supervised_drive.sh
+#   手動停掉這個服務再起，不是改這一行。
+Environment=CMD_VEL_TOPIC=/gbm_telemetry_only_cmd_vel
+# -u：log 是這支服務唯一的觀測窗，被區塊緩衝的話出事當下什麼都看不到。
+ExecStart=/bin/bash -lc 'source /opt/ros/noetic/setup.bash && source /home/wheeltec/aurora_ros/devel/setup.bash && exec python3 -u ros_bridge/bridge.py'
+# 重定位在圖資中心實測三次失敗一次，失敗時 bootstrap 會拒絕啟動並退出。
+# 重試是對的；但不要一直重試到把 Aurora 打爆，所以間隔拉長。
+Restart=always
+RestartSec=30
+StandardOutput=append:/home/wheeltec/gbm-bridge.log
+StandardError=append:/home/wheeltec/gbm-bridge.log
+
+[Install]
+WantedBy=multi-user.target
