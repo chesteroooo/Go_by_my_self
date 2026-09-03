@@ -330,20 +330,38 @@ class RosContext:
             return False
 
     # ------------------------------------------------------------ 啟動檢查
+    def topic_has_publisher(self, name):
+        """
+        這個 topic 有沒有人在發布 —— 與「有沒有資料」是兩回事。
+
+        robot_pose 要等地圖載入才會有資料，但只要 SLAM 節點活著，它一直都是
+        被發布的。分不開這兩件事的話，「還沒載圖」會被誤判成「名字打錯」。
+        """
+        try:
+            return any(topic == name for topic, _ in self.rospy.get_published_topics())
+        except Exception:
+            return False
+
     def wait_for_topics(self, timeout_s=TOPIC_WAIT_S):
         """
-        確認需要的 topic 真的有資料。名稱猜錯時要吵鬧地失敗，
-        而不是安靜地跑一個永遠收不到位姿的迴圈。
+        確認需要的 topic 真的存在。名稱猜錯時要吵鬧地失敗，而不是安靜地跑一個
+        永遠收不到位姿的迴圈。
+
+        odom 要有**資料** —— 底盤節點一起來就一直在發，沒資料就是真的不對。
+        robot_pose 只要求**有人發布**：它要載圖之後才有資料，而載圖是投遞進來
+        之後才做的事。以前這裡要求它有資料，等於逼開機先載一張根本還不知道
+        要不要用的圖 —— 那要花 60–80 秒，而且重定位失敗就整個起不來。
         """
         deadline = time.time() + timeout_s
         missing = []
+        pose_topic = AURORA_NS + "/robot_pose"
         while time.time() < deadline:
             missing = []
             with self._lock:
-                if self._pose is None:
-                    missing.append(AURORA_NS + "/robot_pose")
                 if self._speed is None:
                     missing.append(ODOM_TOPIC)
+            if self._pose is None and not self.topic_has_publisher(pose_topic):
+                missing.append(pose_topic + " (no publisher — is the SLAM node up?)")
             if not missing:
                 return []
             time.sleep(0.25)
@@ -355,13 +373,15 @@ class RealBackend:
 
     def __init__(self, ros, follower, aurora, wheels_off_ack, log=print,
                  can_drive_real_vehicle=True, plan_loader=None,
-                 supervised_travel_m=None):
+                 supervised_travel_m=None, telemetry_plan_hint=None):
         self.ros = ros
         self.follower = follower
         self.aurora = aurora
         # 停著的車要把位姿換算成里程，得讀那一段的示教路徑。讀一次就留著 ——
         # 一張 plan 有數百個航點，每次遙測都重讀是白費的。
         self.plan_loader = plan_loader
+        # 只給遙測用的「該拿哪條路徑量位姿」。**絕不**拿來判斷裝置上載了什麼圖。
+        self.telemetry_plan_hint = telemetry_plan_hint
         self._plans = {}
         self.wheels_off_ack = wheels_off_ack
         # 有人監督的短距離測試。是距離（公尺）而不是布林 —— 「可以動」和
@@ -487,13 +507,22 @@ class RealBackend:
 
     def _idle_position(self, pose, pose_age):
         """
-        沒有在跑 leg 時，車仍然停在某個地方。用目前載入那張圖的示教路徑把位姿
-        換算成里程 —— 沒有這個，車子只要沒在送件，網站地圖上就找不到它。
+        沒有在跑 leg 時，車仍然停在某個地方。用示教路徑把位姿換算成里程 ——
+        沒有這個，車子只要沒在送件，網站地圖上就找不到它。
 
-        載入的是哪一張圖決定了位姿屬於哪個座標系，所以只能用那一段的 plan。
         位姿離那條路徑太遠就回 None：猜一個位置比說不知道更糟。
+
+        ★ 這裡用的 leg 和「裝置上載的是哪張圖」是兩個不同的問題，不能混用：
+
+          * 這裡問的是「該拿哪條路徑量這個位姿」。猜錯只是位置顯示錯，而且
+            投影的橫向門檻會擋掉離譜的猜測。
+          * prepare_leg 問的是「裝置上現在是哪張圖」。猜錯會讓車在錯的地圖上
+            開，所以那個值只能是**這個行程自己上傳過**的，重啟後一律當作沒有。
+
+        所以重啟之後這裡退回 GBM_BOOT_LEG 的提示值（裝置上的圖不會因為 bridge
+        重啟而卸載，位姿還在發），而 aurora 那一側仍然誠實地說「我沒載過圖」。
         """
-        loaded_leg = self.aurora.status().get("loadedLeg")
+        loaded_leg = self.aurora.status().get("loadedLeg") or self.telemetry_plan_hint
         if pose is None or not loaded_leg or self.plan_loader is None:
             return None
         # 舊位姿要當成沒有位姿。換圖期間位姿會停 60–80 秒，掉追蹤時也可能停 ——
@@ -571,14 +600,20 @@ BOOT_START_TOLERANCE_M = 8.0
 
 def bootstrap_pose(ros, aurora, registry, plan_loader, log=print):
     """
-    開機時先載一張圖，讓地圖座標系的位姿存在。
+    開機時**不載圖**。只在已經有位姿的時候確認車在它該在的地方。
 
-    這是一個真的迴圈：bridge 要有 robot_pose 才啟動，而 robot_pose 要載入地圖
-    之後才會發，載地圖又是 bridge 在做的事（2026-09-02 在車上量到的）。所以
-    啟動時得自己先載一次。
+    以前這裡會載一張圖，因為 wait_for_topics 要求 robot_pose 有資料，而那要
+    載圖之後才會有。代價是每次重啟都要付 60–80 秒的上傳加一次重定位，而重定位
+    在現場會失敗（2026-09-03 實測 4 成功 / 12 失敗），失敗就整個起不來 ——
+    為了一張還不知道要不要用的圖。
 
-    載哪一張由 GBM_BOOT_LEG 指定 —— 不給預設值：猜錯的後果是車以為自己在別的
-    站，而那個錯誤會一路傳到派車。沒設就照舊，讓 wait_for_topics 吵鬧地失敗。
+    地圖該在**投遞進來、知道要跑哪一段**之後才載，那正是 prepare_leg 在做的事。
+    所以這裡只剩兩件事：
+
+      * 裝置上已經有圖、位姿還在發（重啟 bridge 不會卸載裝置上的圖）——
+        那就順便驗一下車還在 GBM_BOOT_LEG 說的地方，對不上就拒絕啟動。
+      * 沒有位姿 —— 那就直接放行。第一次派車時 prepare_leg 會載圖並重定位，
+        而那一次是有人真的要用它，失敗也才有意義。
 
     回傳 None 表示可以繼續；回傳字串表示拒絕啟動的理由。
     """
@@ -588,15 +623,13 @@ def bootstrap_pose(ros, aurora, registry, plan_loader, log=print):
     if not registry.known(boot_leg):
         return "GBM_BOOT_LEG=%r is not one of the taught legs" % boot_leg
 
-    log("[bridge] boot: loading %s so a map-frame pose exists" % boot_leg)
-    try:
-        aurora.prepare_leg(boot_leg)
-    except AuroraError as error:
-        return "boot leg %s did not localize: %s" % (boot_leg, error.code)
-
     pose, age = ros.get_pose()
     if pose is None or age > MAX_POSE_AGE_S:
-        return "no fresh pose after loading %s" % boot_leg
+        # 沒有位姿＝裝置上沒有載圖。這不是錯誤，只是還沒到載圖的時候。
+        log("[bridge] boot: no map-frame pose yet; the first dispatch will load %s"
+            % boot_leg)
+        return None
+
     try:
         waypoints, cumulative = plan_loader(boot_leg)
     except Exception as error:
@@ -604,13 +637,13 @@ def bootstrap_pose(ros, aurora, registry, plan_loader, log=print):
 
     placed = project_pose_onto_plan(waypoints, cumulative, pose[0], pose[1])
     if placed is None:
-        return "the pose is not on %s at all" % boot_leg
+        return "there is a pose, but it is not on %s at all" % boot_leg
     if placed["arcM"] > BOOT_START_TOLERANCE_M:
         # 在這段路徑上，但不在起點 —— 車多半停在另一站。說出來，不要猜。
         return ("the pose sits %.1f m along %s, not at its start; "
                 "the vehicle is probably not where GBM_BOOT_LEG says"
                 % (placed["arcM"], boot_leg))
-    log("[bridge] boot: at the start of %s (%.1f m along, %.2f m off the path)"
+    log("[bridge] boot: already at the start of %s (%.1f m along, %.2f m off the path)"
         % (boot_leg, placed["arcM"], placed["lateralM"]))
     return None
 
@@ -682,7 +715,8 @@ def main():
     backend = RealBackend(ros, follower, aurora, wheels_off, log=log,
                           can_drive_real_vehicle=can_drive,
                           plan_loader=plan_loader,
-                          supervised_travel_m=supervised_m)
+                          supervised_travel_m=supervised_m,
+                          telemetry_plan_hint=os.environ.get("GBM_BOOT_LEG", "").strip() or None)
 
     socket_path = os.environ.get("GBM_BRIDGE_SOCKET", SOCKET_PATH)
     # ★ 實機**絕不**接受 SIM_* 合成 leg —— 那沒有對應的 .stcm

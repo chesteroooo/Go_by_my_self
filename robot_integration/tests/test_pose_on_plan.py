@@ -91,7 +91,7 @@ class IdlePositionReporting(unittest.TestCase):
     先前 legId 只在跑 leg 時才有值，於是車一停下來就從地圖上消失。
     """
 
-    def _backend(self, running, loaded_leg, pose, pose_age=0.1):
+    def _backend(self, running, loaded_leg, pose, pose_age=0.1, plan_hint=None):
         sys.path.insert(0, os.path.join(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ros_bridge"))
         import bridge
@@ -110,6 +110,7 @@ class IdlePositionReporting(unittest.TestCase):
         backend.ros, backend.follower, backend.aurora = ros, follower, aurora
         backend.log = lambda *_: None
         backend.plan_loader = lambda leg_id: (wp, cum)
+        backend.telemetry_plan_hint = plan_hint
         backend._plans = {}
         return backend, wp
 
@@ -169,6 +170,32 @@ class IdlePositionReporting(unittest.TestCase):
 
         self.assertEqual(out["legId"], "A_B")
         self.assertEqual(out["legProgress"], 0.5)
+
+
+    @unittest.skipUnless(os.path.exists(PLAN), "plan_A_B.csv not in this checkout")
+    def test_after_a_restart_the_boot_hint_still_places_the_vehicle(self):
+        """
+        重啟 bridge 不會卸載裝置上的圖，位姿照樣在發 —— 但 aurora 那一側誠實地
+        說「我這個行程沒載過圖」。少了提示值，網站就會在重啟後看不到停著的車。
+
+        提示值只用來決定「拿哪條路徑量位姿」，不會被當成「裝置上載了什麼圖」：
+        後者猜錯會讓車在錯的地圖上開。
+        """
+        wp, _ = load_plan(PLAN)
+        backend, _ = self._backend(running=False, loaded_leg=None,
+                                   pose=(wp[100][0], wp[100][1], 0.0), plan_hint="A_B")
+
+        self.assertEqual(backend.telemetry()["legId"], "A_B")
+
+    @unittest.skipUnless(os.path.exists(PLAN), "plan_A_B.csv not in this checkout")
+    def test_the_hint_is_still_checked_against_the_pose(self):
+        """提示值不是免死金牌 —— 位姿離那條路太遠就照樣回不知道。"""
+        wp, _ = load_plan(PLAN)
+        backend, _ = self._backend(running=False, loaded_leg=None,
+                                   pose=(wp[100][0] + 60.0, wp[100][1] + 60.0, 0.0),
+                                   plan_hint="A_B")
+
+        self.assertIsNone(backend.telemetry()["legId"])
 
 if __name__ == "__main__":
     unittest.main()
