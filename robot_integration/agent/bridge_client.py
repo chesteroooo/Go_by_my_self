@@ -31,9 +31,25 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from protocol import KEEPALIVE_INTERVAL_S, FrameReader, encode_frame  # noqa: E402
 
-# DISPATCH 輪詢上限。真實最長路段 A_D/D_A 約 432 m @ 0.2–0.6 m/s，
-# 加上換圖重定位 60–80 s，取 15 分鐘做為「明顯不對勁」的上界。
-LEG_POLL_TIMEOUT_S = float(os.environ.get("LEG_POLL_TIMEOUT_S", "900"))
+# ★ 不用總時間上限判斷一段路是否出了問題。
+#
+# 原本是 15 分鐘。2026-09-03 真車實測：A_D 全長 432.7 m，巡航 0.38 m/s，跑完
+# 需要 19 分鐘 —— 車走到 344 m（80%、離行政大樓只剩 89 m）、橫向偏差 0.02 m、
+# 全程沒有一筆速度接近零，卻被時鐘砍掉並回報 LEG_EXECUTION_TIMEOUT。
+#
+# 「這段路很長」和「這段路出事了」是兩回事，總時間分不出來：把上限調大只會
+# 讓真正卡住的車多空轉十幾分鐘，調小則砍掉健康的長程。要判斷的是**有沒有在
+# 前進**，那正好是遙測裡已經有的東西。
+#
+# 所以：只在 bridge 說自己 moving、而進度卻不再增加時才判定卡住。preparing /
+# localizing（換圖 60–80 s、重定位失敗重試、等位姿收斂）本來就不會有進度，
+# 那些狀態下不計時。
+LEG_STALL_TIMEOUT_S = float(os.environ.get("LEG_STALL_TIMEOUT_S", "180"))
+LEG_PROGRESS_EPSILON = 1e-4     # 小於這個變化量視為沒有前進
+
+# 總時間上限預設關閉（0 = 不設限）。留著只是給「我知道自己在做什麼」的場合，
+# 例如在室內用假路徑做煙霧測試。
+LEG_POLL_TIMEOUT_S = float(os.environ.get("LEG_POLL_TIMEOUT_S", "0"))
 LEG_POLL_INTERVAL_S = 0.2
 
 
@@ -185,16 +201,14 @@ class BridgeHardware:
         return self._await_leg(leg_id)
 
     def _await_leg(self, leg_id: str) -> dict:
-        deadline = time.monotonic() + LEG_POLL_TIMEOUT_S
+        deadline = (time.monotonic() + LEG_POLL_TIMEOUT_S) if LEG_POLL_TIMEOUT_S > 0 else None
+        best_progress = None
+        advanced_at = time.monotonic()
+
         while True:
-            if time.monotonic() > deadline:
-                # 逾時不代表完成。先 safe-stop，再回 failed。
-                try:
-                    self.cancel()
-                except BridgeUnavailable:
-                    pass
-                return {"state": "failed", "errorCode": "LEG_EXECUTION_TIMEOUT",
-                        "evidence": {"legId": leg_id}}
+            if deadline is not None and time.monotonic() > deadline:
+                return self._give_up(leg_id, "LEG_EXECUTION_TIMEOUT")
+
             status = self._status()
             if status.get("done"):
                 outcome = status.get("outcome")
@@ -204,7 +218,34 @@ class BridgeHardware:
                 return {"state": "failed",
                         "errorCode": status.get("errorCode") or "LEG_EXECUTION_FAILED",
                         "evidence": evidence}
+
+            now = time.monotonic()
+            progress = status.get("progress")
+            if isinstance(progress, (int, float)):
+                if best_progress is None or progress > best_progress + LEG_PROGRESS_EPSILON:
+                    best_progress = progress
+                    advanced_at = now
+
+            # 只在車宣稱自己在動的時候才計卡住。換圖、重定位、等位姿收斂都會
+            # 合理地停在原地，那些不是卡住 —— 而它們自己各有逾時。
+            if status.get("state") == "moving":
+                if now - advanced_at > LEG_STALL_TIMEOUT_S:
+                    return self._give_up(leg_id, "LEG_STALLED",
+                                         progress=best_progress,
+                                         stalledForS=round(now - advanced_at, 1))
+            else:
+                advanced_at = now
+
             time.sleep(LEG_POLL_INTERVAL_S)
+
+    def _give_up(self, leg_id: str, error_code: str, **evidence) -> dict:
+        """放棄這一段。**先確實停車再回報** —— 回報 failed 不會讓車停下來。"""
+        try:
+            self.cancel()
+        except BridgeUnavailable:
+            pass
+        return {"state": "failed", "errorCode": error_code,
+                "evidence": dict(evidence, legId=leg_id)}
 
     def cancel(self) -> dict:
         result = self._result(self.client.request("cancel"))
