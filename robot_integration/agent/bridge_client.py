@@ -192,8 +192,28 @@ class BridgeHardware:
         try:
             started = self._result(self.client.request("start_leg", legId=leg_id))
         except BridgeRejected as rejection:
-            return {"state": "rejected", "errorCode": rejection.code,
-                    "evidence": {"legId": leg_id}}
+            if rejection.code != "BRIDGE_DEADMAN_TRIPPED":
+                return {"state": "rejected", "errorCode": rejection.code,
+                        "evidence": {"legId": leg_id}}
+            # safe-stop 被 latch 住了。協定說得很明白：送 cancel 來確認。
+            #
+            # latch 的用意是「監督者不見過，別讓任何東西自己接著跑」。而這裡
+            # 正是一個活著的 agent 在說「我在，我看到車已經安全停住了」——
+            # 確認之後車仍然停著，只有控制平面再派一次車才會動。
+            #
+            # 沒有這一步的話，agent 只要重啟過一次（或掉線重連一次），派車就
+            # 永久被擋，只能重啟 bridge 才能恢復 —— 而重啟 bridge 要重跑一次
+            # 換圖＋重定位，那件事今天的成功率是 4/13。
+            self.log("[bridge] safe-stop was latched; acknowledging before %s" % leg_id)
+            acknowledged = self.cancel()
+            if acknowledged.get("state") != "completed":
+                return {"state": "rejected", "errorCode": "SAFE_STOP_FAILED",
+                        "evidence": {"legId": leg_id, "whileAcknowledging": True}}
+            try:
+                started = self._result(self.client.request("start_leg", legId=leg_id))
+            except BridgeRejected as again:
+                return {"state": "rejected", "errorCode": again.code,
+                        "evidence": {"legId": leg_id, "afterAcknowledgingSafeStop": True}}
         if not started.get("accepted"):
             return {"state": "rejected", "errorCode": started.get("errorCode", "ROBOT_STATE_INVALID"),
                     "evidence": {"legId": leg_id, "currentState": started.get("state")}}

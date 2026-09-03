@@ -153,3 +153,93 @@ class LegDurationIsNotAFailure(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class ReconnectingAgentCanStillDispatch(unittest.TestCase):
+    """
+    agent 斷線會讓 bridge latch 住 safe-stop，而重連本身不解除它。
+
+    沒有確認這一步的話，agent 只要重啟過一次，派車就永久被擋 —— 唯一的復原
+    手段是重啟 bridge，而那要重跑一次換圖＋重定位（2026-09-03 的成功率 4/13）。
+    """
+
+    def _hardware(self, bridge):
+        hardware = bridge_client.BridgeHardware.__new__(bridge_client.BridgeHardware)
+        hardware.client = bridge
+        hardware.log = lambda *_: None
+        return hardware
+
+    def _dispatch(self):
+        return {"type": "DISPATCH", "payload": {"legId": "A_D"}, "preconditions": {}}
+
+    def test_a_latched_safe_stop_is_acknowledged_and_the_leg_starts(self):
+        class Latched:
+            def __init__(self):
+                self.latched = True
+                self.cancelled = 0
+                self.started = []
+
+            def request(self, op, **kwargs):
+                if op == "status":
+                    return {"ok": True, "result": {"state": "safe_stopped", "done": False,
+                                                   "progress": 0.0}}
+                if op == "start_leg":
+                    if self.latched:
+                        return {"ok": False, "errorCode": "BRIDGE_DEADMAN_TRIPPED"}
+                    self.started.append(kwargs["legId"])
+                    return {"ok": True, "result": {"accepted": True}}
+                if op == "cancel":
+                    self.cancelled += 1
+                    self.latched = False
+                    return {"ok": True, "result": {"safeStop": True, "state": "safe_stopped"}}
+                raise AssertionError(op)
+
+        bridge = Latched()
+        hardware = self._hardware(bridge)
+        hardware._await_leg = lambda leg_id: {"state": "completed", "evidence": {"legId": leg_id}}
+
+        result = hardware.execute(self._dispatch())
+
+        self.assertEqual(result["state"], "completed")
+        self.assertEqual(bridge.cancelled, 1, "the latch must be acknowledged exactly once")
+        self.assertEqual(bridge.started, ["A_D"])
+
+    def test_a_failed_safe_stop_is_not_papered_over(self):
+        """確認不了就不要開跑 —— 車可能根本沒停住。"""
+        class WontStop:
+            def request(self, op, **kwargs):
+                if op == "status":
+                    return {"ok": True, "result": {"state": "moving", "done": False,
+                                                   "progress": 0.0}}
+                if op == "start_leg":
+                    return {"ok": False, "errorCode": "BRIDGE_DEADMAN_TRIPPED"}
+                if op == "cancel":
+                    return {"ok": True, "result": {"safeStop": False,
+                                                   "errorCode": "SAFE_STOP_FAILED"}}
+                raise AssertionError(op)
+
+        result = self._hardware(WontStop()).execute(self._dispatch())
+
+        self.assertEqual(result["state"], "rejected")
+        self.assertEqual(result["errorCode"], "SAFE_STOP_FAILED")
+
+    def test_other_rejections_are_not_retried(self):
+        """只有 latch 才確認後重試。未簽核之類的拒絕重試一次也還是拒絕。"""
+        class Refuses:
+            def __init__(self):
+                self.attempts = 0
+
+            def request(self, op, **kwargs):
+                if op == "status":
+                    return {"ok": True, "result": {"state": "idle", "done": False,
+                                                   "progress": 0.0}}
+                if op == "start_leg":
+                    self.attempts += 1
+                    return {"ok": False, "errorCode": "PHYSICAL_MAPPING_UNAPPROVED"}
+                raise AssertionError(op)
+
+        bridge = Refuses()
+        result = self._hardware(bridge).execute(self._dispatch())
+
+        self.assertEqual(result["errorCode"], "PHYSICAL_MAPPING_UNAPPROVED")
+        self.assertEqual(bridge.attempts, 1)
