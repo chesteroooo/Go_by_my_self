@@ -46,7 +46,8 @@ else
 echo "=== bridge start $(date -Is) boot_leg=$BOOT_LEG ===" >> "$BRIDGE_LOG"
 # -u：log 是這支服務唯一的觀測窗，被區塊緩衝的話出事當下什麼都看不到。
 nohup python3 -u ros_bridge/bridge.py >> "$BRIDGE_LOG" 2>&1 &
-echo "bridge pid $!"
+BRIDGE_PID=$!            # 在這裡取，不要隔幾行才取 —— $! 會被後續的背景指令蓋掉
+echo "bridge pid $BRIDGE_PID"
 fi
 
 # agent 同理：兩支 agent 會各自輪詢同一個 vehicle，指令會被領兩次。
@@ -77,6 +78,14 @@ PYEOF
 echo -n "等待 bridge 開始服務 "
 for _ in $(seq 1 90); do
   socket_is_live && break
+  # bridge 可能已經拒絕啟動並退出了（例如車不在 GBM_BOOT_LEG 說的地方）。
+  # 不看這件事的話，這裡會對著一個死掉的程序空等 450 秒才說「起不來」。
+  if ! kill -0 "$BRIDGE_PID" 2>/dev/null; then
+    echo
+    echo "bridge 已經退出。原因看 $BRIDGE_LOG 最後幾行：" >&2
+    tail -3 "$BRIDGE_LOG" >&2
+    exit 1
+  fi
   echo -n "."
   sleep 5
 done
