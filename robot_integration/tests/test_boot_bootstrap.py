@@ -45,10 +45,16 @@ class FakeAurora:
 
 
 class FakeRos:
-    def __init__(self, pose, age=0.1):
+    def __init__(self, pose, age=0.1, arrives_after_calls=0):
         self._pose, self._age = pose, age
+        # 模擬「訂閱剛建立、第一則位姿還沒到」：前幾次讀取回 None。
+        self._calls = 0
+        self._arrives_after = arrives_after_calls
 
     def get_pose(self):
+        self._calls += 1
+        if self._calls <= self._arrives_after:
+            return None, float("inf")
         return self._pose, self._age
 
 
@@ -186,6 +192,44 @@ class SupervisedTestGate(unittest.TestCase):
                 value, _ = self._limit(GBM_SUPERVISED_ACK="i-am-beside-the-vehicle",
                                        GBM_SUPERVISED_TEST_M=bad)
                 self.assertIsNone(value)
+
+
+class BootWaitsForTheFirstPose(unittest.TestCase):
+    """
+    訂閱剛建立時第一則位姿還沒到。不等就下結論的話，「車在不在該在的地方」
+    這道檢查會在每次快速啟動時被靜默跳過 —— 而它正是用來抓「有人把車移走了」。
+    """
+
+    def setUp(self):
+        self.wp, self.cum = load_plan(PLAN)
+        self.loader = lambda leg_id: (self.wp, self.cum)
+        os.environ["GBM_BOOT_LEG"] = "A_B"
+        self.addCleanup(lambda: os.environ.pop("GBM_BOOT_LEG", None))
+
+    @unittest.skipUnless(os.path.exists(PLAN), "plan_A_B.csv not in this checkout")
+    def test_a_late_first_pose_is_still_checked(self):
+        here = self.wp[len(self.wp) // 2]          # 半路：若真的檢查了就會被拒絕
+        ros = FakeRos((here[0], here[1], 0.0), arrives_after_calls=3)
+
+        refused = bridge.bootstrap_pose(ros, FakeAurora(), FakeRegistry(),
+                                        self.loader, log=lambda *_: None)
+
+        self.assertIsNotNone(refused, "the check must not be skipped just because the "
+                                      "first pose was a moment late")
+        self.assertIn("not at its start", refused)
+
+    @unittest.skipUnless(os.path.exists(PLAN), "plan_A_B.csv not in this checkout")
+    def test_giving_up_waiting_still_starts(self):
+        """真的一直沒有位姿（裝置上沒圖）—— 放行，第一次派車再載。"""
+        ros = FakeRos(None, age=float("inf"))
+        saved = bridge.BOOT_POSE_GRACE_S
+        bridge.BOOT_POSE_GRACE_S = 0.3
+        try:
+            self.assertIsNone(bridge.bootstrap_pose(ros, FakeAurora(), FakeRegistry(),
+                                                    self.loader, log=lambda *_: None))
+        finally:
+            bridge.BOOT_POSE_GRACE_S = saved
+
 
 if __name__ == "__main__":
     unittest.main()

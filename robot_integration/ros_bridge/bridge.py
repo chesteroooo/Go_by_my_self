@@ -597,6 +597,10 @@ def load_pure_pursuit():
 # 落在中段代表車不在它該在的站，載這張圖只會讓後續的判斷全部建在錯的前提上。
 BOOT_START_TOLERANCE_M = 8.0
 
+# 開機時等第一則位姿的窗。訂閱才剛建立，robot_pose 約 15 Hz —— 不等就會把
+# 「訊息還沒到」當成「裝置上沒有圖」，於是起點檢查被靜默跳過。
+BOOT_POSE_GRACE_S = 5.0
+
 
 def bootstrap_pose(ros, aurora, registry, plan_loader, log=print):
     """
@@ -623,9 +627,17 @@ def bootstrap_pose(ros, aurora, registry, plan_loader, log=print):
     if not registry.known(boot_leg):
         return "GBM_BOOT_LEG=%r is not one of the taught legs" % boot_leg
 
+    # 訂閱剛建立，第一則位姿還沒到 —— 那不代表裝置上沒有圖。不等一下就下結論，
+    # 「車在不在該在的地方」這道檢查會在每次快速啟動時被靜默跳過，而那正是
+    # 用來抓「有人把車移走了」的檢查。robot_pose 實測約 15 Hz，等幾秒足夠。
+    deadline = time.time() + BOOT_POSE_GRACE_S
     pose, age = ros.get_pose()
+    while (pose is None or age > MAX_POSE_AGE_S) and time.time() < deadline:
+        time.sleep(0.2)
+        pose, age = ros.get_pose()
+
     if pose is None or age > MAX_POSE_AGE_S:
-        # 沒有位姿＝裝置上沒有載圖。這不是錯誤，只是還沒到載圖的時候。
+        # 真的沒有位姿＝裝置上沒有載圖。這不是錯誤，只是還沒到載圖的時候。
         log("[bridge] boot: no map-frame pose yet; the first dispatch will load %s"
             % boot_leg)
         return None
