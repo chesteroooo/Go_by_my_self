@@ -60,6 +60,24 @@ VOLTAGE_TOPIC = os.environ.get("VOLTAGE_TOPIC", "/PowerVoltage")
 WHEELS_OFF_ACK = "i-confirm-wheels-are-off"
 TOPIC_WAIT_S = 15.0
 
+# ---------------------------------------------------------------- 巡航速度
+# 自駕的巡航速度（m/s）。0 = 沿用手動工具的 MAX_SPEED_V。
+#
+# 手動工具寫著 0.6，但 2026-09-03 跑完 A_D 全程實測的是 0.376 平均、0.40 最高，
+# 分布非常集中 —— 也就是說真正的上限**不在這個常數**，而在別處（純追蹤的轉角
+# 減速項，或 STM32 韌體；ROS 驅動只是把數值放大千倍送下去，沒有夾限，韌體那層
+# 無法從程式碼確認）。所以這個值要靠實測驗證，不能改完就當作生效了。
+#
+# 兩個跟著一起變、但**沒有**跟著調的量，第一趟要盯：
+#
+#   * 最小轉彎半徑 = 速度 / MAX_TURN_W。0.38 時是 0.63 m，0.85 時是 1.42 m。
+#     八條示教路線用 3 公尺滑動窗量出來最彎的是 A_D 的 1.63 m —— 過得去，
+#     但只剩 15% 餘裕，而純追蹤還要額外的角速度來修橫向誤差。
+#   * 前視時間 = LOOKAHEAD / 速度。LOOKAHEAD 是 0.8 m，於是從 2.1 秒掉到
+#     0.94 秒。前視時間變短是純追蹤產生蛇行的典型原因，若彎道開始左右擺盪，
+#     要動的是 LOOKAHEAD 而不是再降速。
+CRUISE_SPEED_MPS = float(os.environ.get("GBM_CRUISE_SPEED_MPS", "0.85"))
+
 # ---------------------------------------------------------------- 監督測試
 # mapping 還沒簽核，但有人站在車旁邊、要讓車在地上走一小段。
 #
@@ -527,11 +545,23 @@ class RealBackend:
 
 
 def load_pure_pursuit():
-    """重用手動工具的 PurePursuit，不另外實作一份。"""
+    """
+    重用手動工具的 PurePursuit，不另外實作一份。
+
+    巡航速度在這裡覆寫，而**不是**去改 ros_move_follow_route.py：那支是現役的
+    手動工具，也是目前唯一的人為停車手段（空白鍵）。改它等於讓手動工具跟著
+    變快，而那是人在用手直接控車的場合。
+
+    PurePursuit.step() 讀的是模組層的 MAX_SPEED_V，所以在 import 之後重新綁定
+    這個屬性就會生效，檔案本身一個字都沒動。
+    """
     route_dir = os.path.expanduser("~/Go_by_my_self/Detect/new_detect/route")
     sys.path.insert(0, route_dir)
-    from ros_move_follow_route import PurePursuit, load_plan
-    return PurePursuit, load_plan
+    import ros_move_follow_route as manual
+
+    if CRUISE_SPEED_MPS > 0:
+        manual.MAX_SPEED_V = CRUISE_SPEED_MPS
+    return manual.PurePursuit, manual.load_plan
 
 
 # 開機自舉時，位姿必須落在那段路徑的起點附近才算數。示教路徑動輒一兩百公尺，
@@ -639,6 +669,12 @@ def main():
     if not can_drive:
         log("[bridge] cmd_vel is %r, not %r — this bridge CANNOT drive the base."
             % (CMD_VEL_TOPIC, REAL_CMD_VEL))
+    if CRUISE_SPEED_MPS > 0:
+        # 說出「生效值」和「代價」。只印一個數字的話，看 log 的人不會知道
+        # 最小轉彎半徑和前視時間也跟著變了。
+        log("[bridge] cruise speed %.2f m/s (min turn radius %.2f m, "
+            "lookahead %.2f s) — tightest taught corner is 1.63 m"
+            % (CRUISE_SPEED_MPS, CRUISE_SPEED_MPS / 0.6, 0.8 / CRUISE_SPEED_MPS))
     if supervised_m is not None:
         log("[bridge] SUPERVISED TEST: legs stop after %.1f m of travel "
             "(mappingStatus=%s). A person must be beside the vehicle."
