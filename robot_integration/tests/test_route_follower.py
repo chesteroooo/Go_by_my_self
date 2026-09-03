@@ -20,6 +20,7 @@ sys.path.insert(0, str(REPO_ROOT / "ros_bridge"))
 from route_follower import (  # noqa: E402
     MAX_LATERAL,
     POSE_TIMEOUT,
+    TURN_RATE_W,
     RouteFollower,
     SafeStopFailed,
 )
@@ -30,7 +31,8 @@ QUIET = lambda *args, **kwargs: None  # noqa: E731
 class FakeRos:
     """假 ROS，虛擬時鐘。sleep 只推進時間，所以測試是即時的。"""
 
-    def __init__(self, speed=0.0, pose=(0.0, 0.0, 0.0), pose_age=0.0):
+    def __init__(self, speed=0.0, pose=(0.0, 0.0, 0.0), pose_age=0.0,
+                 odom_yaw=0.0):
         self.lock = threading.Lock()
         self.time = 1000.0
         self.commands = []            # [(v, w)]
@@ -38,6 +40,7 @@ class FakeRos:
         self._speed = speed
         self._pose = pose
         self._pose_age = pose_age
+        self._odom_yaw = odom_yaw     # None = 沒有航向回授
         self.stop_after_zero_commands = None   # 收到幾則零速後，odom 才顯示停止
 
     # -- follower 用的介面
@@ -54,8 +57,14 @@ class FakeRos:
             self.time += seconds
 
     def publish_cmd(self, v, w):
+        import math
         with self.lock:
             self.commands.append((v, w))
+            if w != 0.0 and self._odom_yaw is not None:
+                # 以 RATE_HZ 的週期積分，並且真的讓角度在 ±pi 環繞 ——
+                # 環繞是這段程式最容易錯的地方，假 ROS 不該把它藏起來。
+                self._odom_yaw += w * (1.0 / 20)
+                self._odom_yaw = (self._odom_yaw + math.pi) % (2 * math.pi) - math.pi
             if (self.stop_after_zero_commands is not None
                     and v == 0.0 and w == 0.0
                     and self.zero_count_locked() >= self.stop_after_zero_commands):
@@ -71,6 +80,10 @@ class FakeRos:
     def get_speed(self):
         with self.lock:
             return self._speed
+
+    def get_odom_yaw(self):
+        with self.lock:
+            return self._odom_yaw
 
     # -- 測試用
     def set(self, **fields):
@@ -110,7 +123,7 @@ class FakePursuit:
 
 
 def build(ros, pursuit=None, cumulative=None, max_travel_m=None,
-          on_pose_untrusted=None):
+          on_pose_untrusted=None, turn_after_leg_rad=None):
     pursuit = pursuit or FakePursuit()
     cumulative = cumulative if cumulative is not None else list(range(100))
     follower = RouteFollower(
@@ -119,7 +132,8 @@ def build(ros, pursuit=None, cumulative=None, max_travel_m=None,
         plan_loader=lambda leg_id: ([(0, 0)], cumulative),
         log=QUIET,
         max_travel_m=max_travel_m,
-        on_pose_untrusted=on_pose_untrusted)
+        on_pose_untrusted=on_pose_untrusted,
+        turn_after_leg_rad=turn_after_leg_rad)
     return follower, pursuit
 
 
@@ -423,3 +437,91 @@ class PoseTrustIsSeparateFromStopping(unittest.TestCase):
 
         self.assertEqual(follower.status()["outcome"], "completed")
         self.assertEqual(called, [])
+
+
+class TurnInPlaceAfterEachLeg(unittest.TestCase):
+    """
+    示教路線是單向的：走到終點時車頭朝著前進方向，回程那一段的起點卻朝反邊。
+    不轉的話下一段一開始就得倒車，而倒車會失去視覺重定位。
+
+    用 odom 偏航角量，不用地圖航向 —— 迴轉發生在下一段重定位**之前**，
+    那時位姿本來就可能是錯的，拿它來量等於用結論當前提。
+    """
+
+    import math as _math
+    PI = _math.pi
+
+    def test_it_turns_about_180_degrees_and_then_stops(self):
+        ros = FakeRos(speed=0.0)
+        follower, _ = build(ros, turn_after_leg_rad=self.PI)
+        follower.start_leg("A_D")
+        self.assertTrue(wait_done(follower))
+
+        self.assertAlmostEqual(abs(ros.get_odom_yaw()), self.PI, delta=0.15)
+        self.assertEqual(ros.last_command, (0.0, 0.0))
+
+    def test_turning_never_commands_forward_motion(self):
+        """
+        原地轉就是原地轉 —— 帶著直線速度會變成畫弧，車會離開站點。
+
+        只看迴轉自己發的指令：行駛階段本來就會同時有直線與角速度，把兩者
+        混在一起檢查，測到的不是這件事。
+        """
+        ros = FakeRos(speed=0.0)
+        follower, _ = build(ros, turn_after_leg_rad=self.PI)
+        follower.start_leg("A_D")
+        wait_done(follower)
+
+        turning = [(v, w) for v, w in ros.commands if abs(w) == TURN_RATE_W]
+        self.assertTrue(turning, "the turn must actually have issued commands")
+        self.assertTrue(all(v == 0.0 for v, _ in turning),
+                        "an in-place turn must have zero linear velocity")
+
+    def test_the_leg_is_still_completed_after_turning(self):
+        ros = FakeRos(speed=0.0)
+        follower, _ = build(ros, turn_after_leg_rad=self.PI)
+        follower.start_leg("A_D")
+        wait_done(follower)
+
+        status = follower.status()
+        self.assertEqual(status["outcome"], "completed")
+        self.assertEqual(status["state"], "at_stop")
+        self.assertIsNone(status["turnError"])
+
+    def test_no_heading_feedback_refuses_to_turn_but_keeps_the_arrival(self):
+        """
+        盲轉固定秒數等於把「應該轉了」當成「轉好了」，下一段會從一個沒人
+        驗證過的朝向出發。但車確實到站了 —— 那筆送件該照常發收件碼。
+        """
+        ros = FakeRos(speed=0.0, odom_yaw=None)
+        follower, _ = build(ros, turn_after_leg_rad=self.PI)
+        follower.start_leg("A_D")
+        self.assertTrue(wait_done(follower))
+
+        status = follower.status()
+        self.assertEqual(status["outcome"], "completed", "arrival is a fact; the turn is not")
+        self.assertEqual(status["turnError"], "TURN_UNAVAILABLE")
+
+    def test_the_angle_wrap_does_not_cost_a_whole_extra_turn(self):
+        """
+        偏航角在 ±π 環繞：從 3.10 轉到 -3.10 實際只轉了 0.08 rad，直接相減
+        會得到 -6.2。少了收斂處理，累計轉角會倒扣一整圈，車就多轉一圈。
+        起始角刻意設在環繞點附近，讓這件事一定會發生。
+        """
+        ros = FakeRos(speed=0.0, odom_yaw=3.10)
+        follower, _ = build(ros, turn_after_leg_rad=self.PI)
+        follower.start_leg("A_D")
+        self.assertTrue(wait_done(follower))
+
+        turning = [w for v, w in ros.commands if w != 0.0]
+        # π / 0.4 rad/s ≈ 8 秒 ≈ 157 個週期。多轉一圈會是這個的三倍。
+        self.assertLess(len(turning), 250,
+                        "wrapping at ±pi must not add an extra revolution")
+
+    def test_no_turn_configured_means_no_turning_commands(self):
+        ros = FakeRos(speed=0.0)
+        follower, _ = build(ros, turn_after_leg_rad=None)
+        follower.start_leg("A_B")
+        wait_done(follower)
+
+        self.assertTrue(all(w == 0.0 or v > 0.0 for v, w in ros.commands))

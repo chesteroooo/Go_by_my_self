@@ -121,6 +121,8 @@ class RosContext:
         self._pose_at = 0.0
         self._speed = None
         self._speed_at = 0.0
+        self._odom_yaw = None
+        self._odom_yaw_at = 0.0
         self._voltage = None
         # ★ Succeed 每次重定位只出現一則，數十毫秒後就被 None 蓋掉，
         #   而輪詢間隔是 200 ms —— 必須 latch，否則會錯過。
@@ -157,9 +159,18 @@ class RosContext:
             self._pose_at = time.time()
 
     def _on_odom(self, message):
+        import math
+        q = message.pose.pose.orientation
+        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
         with self._lock:
             self._speed = message.twist.twist.linear.x
             self._speed_at = time.time()
+            # 原地迴轉要量的是「相對轉了多少」，用輪速里程而不是地圖航向：
+            # 迴轉發生在重定位**之前**（沒轉之前位姿本來就可能是錯的，那時
+            # 拿地圖航向來量等於用結論當前提），而 odom 是局部量測，SLAM 掉
+            # 追蹤時照樣有值。幾秒鐘的迴轉，輪速里程的漂移可以忽略。
+            self._odom_yaw = yaw
+            self._odom_yaw_at = time.time()
 
     def _on_voltage(self, message):
         with self._lock:
@@ -199,6 +210,16 @@ class RosContext:
             if self._speed is None or (time.time() - self._speed_at) > 2.0:
                 return None
             return self._speed
+
+    def get_odom_yaw(self):
+        """
+        輪速里程的偏航角（弧度）。過期就回 None —— 原地迴轉沒有航向回授時
+        必須拒絕轉，不能盲轉一段時間就當作轉好了。
+        """
+        with self._lock:
+            if self._odom_yaw is None or (time.time() - self._odom_yaw_at) > 2.0:
+                return None
+            return self._odom_yaw
 
     def get_voltage(self):
         with self._lock:

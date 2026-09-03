@@ -48,11 +48,41 @@ SAFE_STOP_HOLD_S = 2.0        # 至少持續發零速這麼久
 SAFE_STOP_VERIFY_S = 3.0      # 等 odom 顯示停止的上限
 STOPPED_SPEED_MPS = 0.02      # 低於此視為已停止
 
+# 到站後的原地迴轉
+#
+# 示教路線是單向的：A_D 走到 D 時車頭朝著 A_D 的前進方向，而回程 D_A 的起點
+# 車頭朝相反邊。不轉的話，下一段一開始就得倒車 —— 而倒車會失去視覺重定位
+# （見本檔開頭 safe-stop 第 6 點）。
+#
+# 用 odom 偏航角量，不用地圖航向：迴轉發生在下一段的重定位**之前**，那時
+# 位姿本來就可能是錯的，拿它來量等於用結論當前提。
+TURN_AFTER_LEG_RAD = 3.141592653589793   # 180°
+TURN_RATE_W = 0.4             # 迴轉角速度（MAX_TURN_W 是 0.6，留餘裕）
+TURN_TOLERANCE_RAD = 0.09     # 約 5°，到這個範圍就算轉到了
+TURN_TIMEOUT_S = 40.0         # 0.4 rad/s 轉 π 約需 8 秒，逾時是給打滑用的餘裕
+
 
 class SafeStopFailed(Exception):
     """車沒有在期限內停下來。這是嚴重事實，必須往上傳成 failed/fault。"""
 
     code = "SAFE_STOP_FAILED"
+
+
+class TurnUnavailable(Exception):
+    """原地迴轉沒能完成。車已經到站，所以這不會讓那一段變成失敗。"""
+
+    code = "TURN_UNAVAILABLE"
+
+
+def _shortest_angle(delta: float) -> float:
+    """
+    把角度差收進 (-π, π]。
+
+    偏航角在 ±π 會環繞：從 3.10 轉到 -3.10 實際只轉了約 0.08 rad，直接相減
+    卻會得到 -6.2 —— 一次環繞就會讓累計轉角倒扣一整圈，車於是多轉一圈。
+    """
+    import math
+    return (delta + math.pi) % (2 * math.pi) - math.pi
 
 
 class RouteFollower:
@@ -62,7 +92,8 @@ class RouteFollower:
     """
 
     def __init__(self, ros, pure_pursuit_factory, plan_loader, log=print,
-                 max_travel_m=None, on_pose_untrusted=None) -> None:
+                 max_travel_m=None, on_pose_untrusted=None,
+                 turn_after_leg_rad=TURN_AFTER_LEG_RAD) -> None:
         self.ros = ros
         self._make_pursuit = pure_pursuit_factory
         self._load_plan = plan_loader
@@ -71,6 +102,8 @@ class RouteFollower:
         # 正當的觸發點 —— 之前它掛在 cancel 上，於是操作者按一次取消就等於
         # 宣告自己不知道車在哪。
         self._on_pose_untrusted = on_pose_untrusted
+        # 到站後要轉多少。None = 不轉（測試與手動情境用）。
+        self.turn_after_leg_rad = turn_after_leg_rad
         # 有人在旁邊監督的短距離測試用：走滿這個距離就安全停車。
         # 距離從**車出發的地方**起算，不是從 plan 的原點 —— 車可能已經在
         # 這段路徑的中間（實測開機時就在 A_D 的 2.7 m 處），從原點算會少走。
@@ -88,6 +121,7 @@ class RouteFollower:
         self._remain = 0.0
         self._outcome = None
         self._error_code = None
+        self._turn_error = None
 
     # ------------------------------------------------------------ 狀態
     def _set(self, **fields) -> None:
@@ -108,6 +142,7 @@ class RouteFollower:
                 "done": (not running) and self._outcome is not None,
                 "outcome": self._outcome,
                 "errorCode": self._error_code,
+                "turnError": self._turn_error,
                 "estop": self._estop.is_set(),
             }
 
@@ -139,7 +174,7 @@ class RouteFollower:
 
         self._cancel.clear()
         self._set(leg_id=leg_id, progress=0.0, lateral=0.0, remain=0.0,
-                  outcome=None, error_code=None, state="preparing")
+                  outcome=None, error_code=None, turn_error=None, state="preparing")
         thread = threading.Thread(target=self._run_leg, args=(leg_id, waypoints, cumulative),
                                   name="route-follower", daemon=True)
         with self._lock:
@@ -180,9 +215,13 @@ class RouteFollower:
                     # ★ 到達也要確實停下來，不是只 break
                     self._sustain_zero(SAFE_STOP_HOLD_S)
                     self._verify_stopped()
+                    self.log("[follower] leg %s reached goal" % leg_id)
+                    # 迴轉排在回報 completed **之前**（車要先擺好姿勢再說到了），
+                    # 但轉失敗不會把「已抵達」變成失敗 —— 車確實到了，那筆送件
+                    # 該照常發收件碼。轉不動是另一件事，記在 log 與 turnError 裡。
+                    self._turn_after_leg(leg_id)
                     self._set(state="at_stop", progress=1.0, remain=0.0,
                               outcome="completed", error_code=None)
-                    self.log("[follower] leg %s reached goal" % leg_id)
                     return
 
                 self._set(lateral=info["lateral"], remain=info["remain"],
@@ -234,6 +273,71 @@ class RouteFollower:
                           error_code="FOLLOWER_EXECUTION_FAILED")
             except SafeStopFailed:
                 self._set(state="fault", outcome="failed", error_code=SafeStopFailed.code)
+
+    # ------------------------------------------------------------ 原地迴轉
+    def _turn_after_leg(self, leg_id) -> None:
+        """
+        到站後原地轉 TURN_AFTER_LEG_RAD。**盡力而為**：轉不成只記錄，不改變
+        這一段「已完成」的事實。
+
+        轉不動的原因寫進 turnError，讓遙測看得到，而不是只留在 log 裡。
+        """
+        if self.turn_after_leg_rad is None:
+            return
+        try:
+            self._set(turn_error=None)
+            self._turn_in_place(self.turn_after_leg_rad)
+            self.log("[follower] turned in place after %s" % leg_id)
+        except SafeStopFailed:
+            # 迴轉停不下來是嚴重的，這一個要往上傳成 fault。
+            self._set(turn_error=SafeStopFailed.code)
+            self.log("[follower] SAFE STOP FAILED while turning after %s" % leg_id)
+        except Exception as error:
+            self._set(turn_error=getattr(error, "code", "TURN_FAILED"))
+            self.log("[follower] turn after %s did not finish: %r" % (leg_id, error))
+
+    def _turn_in_place(self, radians: float) -> None:
+        """
+        原地轉指定弧度，用 odom 偏航角量實際轉了多少。
+
+        沒有航向回授就拒絕轉：盲轉固定秒數等於把「應該轉了」當成「轉好了」，
+        而下一段會從一個沒人驗證過的朝向開始。
+        """
+        start_yaw = self.ros.get_odom_yaw()
+        if start_yaw is None:
+            raise TurnUnavailable("no odom heading; refusing to turn blind")
+
+        target = abs(radians)
+        turned = 0.0
+        previous = start_yaw
+        omega = TURN_RATE_W if radians >= 0 else -TURN_RATE_W
+        period = 1.0 / RATE_HZ
+        deadline = self.ros.now() + TURN_TIMEOUT_S
+
+        try:
+            while True:
+                if self._cancel.is_set() or self._estop.is_set():
+                    raise TurnUnavailable("cancelled while turning")
+                if self.ros.is_shutdown():
+                    raise TurnUnavailable("ros shut down while turning")
+                if self.ros.now() > deadline:
+                    raise TurnUnavailable("turn did not finish within %.0fs" % TURN_TIMEOUT_S)
+
+                yaw = self.ros.get_odom_yaw()
+                if yaw is None:
+                    raise TurnUnavailable("odom heading went away mid-turn")
+                turned += _shortest_angle(yaw - previous)
+                previous = yaw
+                if abs(turned) >= target - TURN_TOLERANCE_RAD:
+                    break
+
+                # 直線速度一律 0 —— 這是原地轉，不是弧線。
+                self.ros.publish_cmd(0.0, omega)
+                self.ros.sleep(period)
+        finally:
+            # 不論成功、逾時、取消，都要確實停下來再離開。
+            self._sustain_zero(SAFE_STOP_HOLD_S)
+            self._verify_stopped()
 
     def _arc_from(self, pursuit, cumulative) -> float:
         """目前最近航點的累積里程（公尺）。讀不到就回 0，交給呼叫端判斷。"""
