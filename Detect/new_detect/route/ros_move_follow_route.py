@@ -280,7 +280,11 @@ def main():
     ap.add_argument("--sim", action="store_true", help="離線模擬（不需 ROS）")
     ap.add_argument("--render", default=None, help="--sim 時輸出軌跡 PNG")
     ap.add_argument("--pose-topic", default="/slamware_ros_sdk_server_node/robot_pose")
-    args = ap.parse_args()
+    # parse_known_args，不是 parse_args：ROS 的 remap 參數（name:=newname）會出現
+    # 在 argv 裡，嚴格剖析會讓節點直接啟動失敗。要讓跟線經過 avoid/safety_gate.py
+    # 的自動煞停，必須能這樣改接線：
+    #     python3 ros_move_follow_route.py --plan ... /cmd_vel:=/cmd_vel_raw
+    args, _ = ap.parse_known_args()
 
     wp, cum = load_plan(args.plan)
     print(f"路線 {Path(args.plan).name}：{cum[-1]:.1f} m，{len(wp)} waypoints")

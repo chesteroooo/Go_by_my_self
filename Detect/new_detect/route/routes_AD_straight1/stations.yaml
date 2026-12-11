@@ -1,0 +1,5 @@
+# 由 extract_straight.py 產生：直線段的兩端
+snap_radius: 3.0
+stations:
+  S1: {x: -8.34, y: -3.50}
+  E1: {x: 7.13, y: -41.23}

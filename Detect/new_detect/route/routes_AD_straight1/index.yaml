@@ -1,0 +1,21 @@
+source: /home/im27car/maps/A_D.stcm
+derived_from: routes_A_D/plan_A_D.csv
+site_leg: A_D
+derived_from_mileage_m: [8.49, 49.28]
+passes:
+- file: plan_S1_E1.csv
+  n_wp: 77
+  length_m: 40.8
+  start: [-8.34, -3.50]
+  end: [7.13, -41.23]
+  heading_deg: -67.6
+  straight_rms_m: 0.120
+  straight_max_off_m: 0.290
+- file: plan_E1_S1.csv
+  n_wp: 77
+  length_m: 40.8
+  start: [7.13, -41.23]
+  end: [-8.34, -3.50]
+  heading_deg: -67.6
+  straight_rms_m: 0.120
+  straight_max_off_m: 0.290
