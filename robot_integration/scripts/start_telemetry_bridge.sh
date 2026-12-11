@@ -11,7 +11,8 @@ set -eo pipefail   # 不用 -u：ROS 的 setup.bash 讀未設定的 ROS_DISTRO
 
 BOOT_LEG="${1:-}"
 if [ -z "$BOOT_LEG" ]; then
-  echo "用法: $0 <boot_leg>   例如車停在圖資中心: $0 A_D" >&2
+  echo "用法: $0 <boot_leg|none>   車停在圖資中心: $0 A_D" >&2
+  echo "      車不在任何示教站點上（例如搬到室內開發）: $0 none" >&2
   exit 2
 fi
 
@@ -32,7 +33,14 @@ set +a
 
 export GBM_BRIDGE_SOCKET=/tmp/gbm-ros-bridge.sock
 export PYTHON_AGENT_ADAPTER=bridge-socket
-export GBM_BOOT_LEG="$BOOT_LEG"
+# "none" = 車不在任何示教站點上（搬進室內、剛從車庫推出來…）。
+# 這時候沒有起點可以驗，也沒有路徑可以把位姿換算成位置 —— 網站上不會顯示
+# 位置，但遙測、電壓、連線狀態都照常。誠實地不知道，好過在地圖上畫錯一台車。
+if [ "$BOOT_LEG" = "none" ]; then
+  echo "boot_leg=none：不驗起點、網站上不會顯示位置。"
+else
+  export GBM_BOOT_LEG="$BOOT_LEG"
+fi
 
 # ★ 這一行就是「不會動」的保險：底盤訂閱 /cmd_vel，指到別的地方之後
 #   這個 bridge 送出的速度指令沒有任何人收得到。

@@ -9,8 +9,31 @@ the **primary localization for almost the entire route**. How to run it lives in
 `Detect/new_detect/aurora/aurora_slam.launch` (see "Aurora S Visual SLAM" under Running the System).
 
 **Aurora hardware:** connects to the PC over **Ethernet at `192.168.11.1`** (data); USB-C is
-**power-only** (USB PD). Mounted at the **front of the car, laterally centred, ~0.45 m high,
+**power-only** (USB PD). Mounted at the **front of the car, laterally centred,
 0.15 m forward of `base_link`**.
+
+**Aurora mount & depth FOV — measured 2026-11-27** by RANSAC-fitting the ground plane from
+`/aurora/rect/points` (3 consecutive frames, agreeing to ±0.01 m / ±0.4°). These supersede the
+earlier unverified "~0.45 m high" figure:
+
+| | Measured |
+|---|---|
+| Height above ground | **0.73 m** (0.727–0.737) |
+| Pitch | **+2.7° down** — effectively level |
+| Roll | **−2.0°** (consistent across frames, not noise) |
+| Depth FOV | **133.2° H × 100.5° V** (−44.2° up … +56.3° down) |
+| Ground first visible at | **0.44 m** ahead; lower 46% of the frame is floor, plane-fit inliers ~51% |
+
+**Leave the Aurora level — do not tilt it down.** The down-tilt argument applies to the D435i
+(58° vertical FOV: level ⇒ ground only from 1.02 m, at a grazing incidence). With 100.5° vertical
+the Aurora already sees ground from 0.44 m with a well-conditioned plane fit, and at 1.5 m ahead
+it covers ground-to-2.19 m (a whole person fits). Tilting down would also rob visual SLAM of the
+distant features it needs, which live in the upper frame.
+
+🔴 **The depth is a wide-angle projection, not a pinhole.** Never reproject it yourself — use
+`DEPTHCAM_FRAME_TYPE_POINT3D` (metric XYZ per pixel). Edge pixels are geometrically unreliable:
+the centre row's azimuth runs `-45 -62 -52 -35 -7 +25 +46 +58 +66` left→right — **non-monotonic at
+the left edge**. Crop obstacle reasoning to roughly the central ±30°.
 
 **Deployment environment & the localization challenge:** the route includes one stretch that is
 **open and straight** — paved with **red + grey brick**, flanked by **grass on both sides**, with
@@ -23,7 +46,25 @@ the car centred on the segmented road and constrain heading so lateral/heading d
 even when the SLAM pose is weak. This builds on the existing floor-segmentation work
 (`ros_detect_dual.py`, `collect_floor_dataset.py`).
 
-## Current Focus — TANET 2026 Paper (submission deadline 2026-08-15)
+## Current Focus — Delivery Site + Map Automation (as of 2026-08-26)
+
+**The TANET paper is finished.** Current work is:
+
+1. A **pickup / delivery website**
+2. **Automating the map** the robot drives
+
+**Everything runs on the Jetson** — `wheeltec@10.0.11.2`, ARM64 `5.10.216-tegra`, ROS Noetic at
+`/opt/ros/noetic`. The PC runs nothing; it is used **only for remote development over SSH**. This
+supersedes the off-board split described under Architecture below, where the PC ran the perception
+nodes and published `/cmd_vel` back to the robot.
+
+**Networking consequence:** every connection the PC makes is now outbound (ssh, git, web), so WSL
+stays in **NAT mode** — see the `ROS_IP` note under Environment Setup. Mirrored networking is only
+needed when the robot must connect back *into* WSL, which this architecture never does.
+
+## Completed — TANET 2026 Paper (deadline was 2026-08-15)
+
+Kept for context; the code and datasets it describes are still in the repo.
 
 **Read `paper/PLAN.md` before working on anything paper-related — it is the single source of
 truth for the plan, schedule, and experiment design.** Summary (main line revised 2026-07-29):
@@ -62,8 +103,21 @@ ROS Noetic must be sourced before running any ROS nodes:
 ```bash
 source /opt/ros/noetic/setup.bash
 export ROS_MASTER_URI=http://10.0.11.2:11311
-export ROS_IP=10.0.11.3
+export ROS_IP=$(ip route get 10.0.11.2 | grep -oP 'src \K\S+')   # derive it; never hardcode
 ```
+
+**Do not hardcode `ROS_IP`.** It must be an address *this* machine actually owns and that the robot
+can reach back on. The old `10.0.11.3` was one DHCP lease of the PC's USB NIC; the card in use as of
+2026-08-26 gets `10.0.11.7`, and DHCP can move it again — so the literal value is wrong more often
+than it is right.
+
+Also note that under **WSL NAT** the WSL guest owns *neither* address (it owns `172.27.x.x`;
+`10.0.11.x` belongs to Windows). Robot-initiated connections therefore cannot reach nodes running
+inside WSL, which breaks PC-published topics such as `/cmd_vel`. This only matters if you go back to
+running ROS nodes on the PC — the current architecture runs them on the Jetson, where it is a
+non-issue. Mirrored networking does not fix it over the USB RNDIS dongle either (the interface gets
+the address and route but ARP never resolves); use a normal Wi-Fi/Ethernet adapter for the robot LAN
+if that path is ever needed.
 
 Install Python dependencies:
 ```bash
@@ -99,7 +153,11 @@ Go_by_my_self/
 │       │   ├── aurora_map.sh           # 無 App 的地圖 save/load/reloc/reset (ROS services)
 │       │   ├── record_aurora.sh        # rosbag 錄製 (light/full profile)
 │       │   ├── analyze_aurora_bag.py   # 離線 SLAM 品質分析 (漂移/跳點/狀態/TF)
-│       │   └── inspect_semantic_seg.py # 測試 Aurora 內建語意分割
+│       │   ├── aurora_sensor_bridge.py # Remote SDK → ROS：彩色影像+深度+公制XYZ+語意 (繞過會 segv 的 wrapper)
+│       │   ├── aurora_viewer.py        # 瀏覽器即時檢視 RGB/深度/分割 + Tier-1 判斷 (:8766)
+│       │   └── inspect_semantic_seg.py # 測試 Aurora 內建語意分割 (coco80 / cityscapes)
+│       ├── avoid/                      # 避障（Tier 1 幾何 / Tier 2 語意）
+│       │   └── tier1_geometry.py       # 每幀擬合地面 → 走廊內障礙物高度/距離 → /obstacle_info
 │       ├── route/                      # A/B/C/D 分段路線（見 route/README.md）
 │       │   ├── build_routes.py         # 從 .stcm keyframe 批次抽路線 + 品質驗證
 │       │   ├── extract_oneway.py       # 單段抽取 / --report 診斷 / --dump-kf
@@ -183,16 +241,82 @@ then launch the project wrapper:
 source ~/aurora_ros/devel/setup.bash
 roslaunch ~/Go_by_my_self/Detect/new_detect/aurora/aurora_slam.launch   # 視覺 SLAM，frames = aurora_*
 ```
+Camera + depth + metric 3D as ROS topics (leave the launch's `no_preview_image=true` alone —
+this opens its own Remote SDK session alongside it, which is safe; see Corrections below):
+```bash
+python3 Detect/new_detect/aurora/aurora_sensor_bridge.py            # rect image + depth + points
+python3 Detect/new_detect/aurora/aurora_sensor_bridge.py --preview  # also the 640×480 wide view
+# /aurora/rect/image_raw (bgr8 416×224) /aurora/rect/depth (32FC1) /aurora/rect/points (XYZ)
+# all on one pixel grid with identical stamps. Measured 13.8 fps, 161 MB RSS, 0 dropped.
+# Also /aurora/semantic/label_map (mono8 RAW class ids, 6.9 Hz) + /aurora/semantic/labels
+# (latched id→name table). --no-semantic drops it; --alt-model switches the label set.
+```
+Live browser view of colour + depth + segmentation + the Tier-1 verdict (no X needed —
+development is over SSH and the Jetson has no usable display):
+```bash
+python3 Detect/new_detect/aurora/aurora_viewer.py     # http://10.0.11.2:8766/
+```
 Companion tools in `Detect/new_detect/aurora/`: `aurora_status.py` (live status, no app),
 `aurora_map.sh save|load|reloc|reset` (headless map control), `record_aurora.sh` +
-`analyze_aurora_bag.py` (record & analyze SLAM quality). **Only ONE client can hold the
-Aurora at a time** — close the Aurora Remote app before launching the ROS node, and vice versa.
+`analyze_aurora_bag.py` (record & analyze SLAM quality), `aurora_sensor_bridge.py` (camera +
+depth + metric XYZ as ROS topics, via the Remote SDK — see below).
 **`no_preview_image` must stay `true` in the launch** — with the compressed preview stream on
 (the SDK default) the node SIGSEGVs ~1 s after "whole explore map synchronized" on the Jetson
-(SDK 2.1.1-rtm / L4T R35.6.0, reproduced 3/3 on 2026-08-05). The cost is that
-`left_image_raw` / `right_image_raw` / `semantic_segmentation` stop publishing, which disables
-`inspect_semantic_seg.py` and `record_aurora.sh full`; nothing on the autopilot path uses them.
-Publishes 6DOF pose `/slamware_ros_sdk_server_node/robot_pose` plus `point_cloud`/depth/stereo/IMU.
+(SDK 2.1.1-rtm / L4T R35.6.0, reproduced 3/3 on 2026-08-05). With it `true`,
+`left_image_raw` / `right_image_raw` stop publishing (so `record_aurora.sh full` won't work).
+Publishes 6DOF pose `/slamware_ros_sdk_server_node/robot_pose` plus depth/stereo/IMU.
+
+**Corrections to the above, all measured on the Jetson 2026-11-27** — the vendor ROS node
+(`slamware_ros_sdk`) does **not** use the Aurora Remote SDK at all (grep it for
+`slamtec_aurora_sdk_dataprovider_` → nothing); it goes through the older Slamware interface, and
+**that** is where the preview-image SIGSEGV lives. Consequences:
+- **`semantic_segmentation` does NOT stop publishing** with `no_preview_image=true` — measured
+  7.8 Hz, 640×480 `bgr8`. `inspect_semantic_seg.py` works. The label set is **`coco80`** (81
+  classes incl. person/bicycle/car/dog) — good for "is there a person in the way", useless for
+  drivable surface (no road/grass/kerb/pole class).
+- **Aurora is NOT single-client.** A second Remote SDK session over TCP 7447 coexists with the
+  running ROS node without disturbing it (`/robot_pose` held 14.4 → 15.5 Hz across repeated
+  connects). The one-client rule applies to the Aurora Remote *app*, not to this path.
+- **Images ARE obtainable** without touching `no_preview_image`, by calling the Remote SDK
+  directly — that is what `aurora_sensor_bridge.py` does. Measured: `peek_camera_preview_image`
+  → 640×480 **real colour** (not mono — `get_camera_calibration` reports `color_mode=MONO`, which
+  describes the tracking pipeline, not this stream) at 15.2 fps;
+  `depthcam_peek_related_rectified_image` → 416×224 colour with the **fisheye already undistorted**
+  and frame-exact against the depth map.
+- **`point_cloud` is NOT a dense depth cloud** (the comment in `aurora_slam.launch` saying so is
+  wrong): it is 468 points in the `aurora_map` frame — SLAM landmarks. For obstacles use
+  `DEPTHCAM_FRAME_TYPE_POINT3D` via the bridge, which returns **metric XYZ per pixel** (416×224,
+  ~95% valid) and therefore needs no intrinsics — which matters, because the 416×224 rectified
+  image is not a proportional scale of the 640×480 calibration, so its intrinsics are *not*
+  derivable from `get_camera_calibration`.
+- 🟢 **The on-device segmenter has a SECOND label set: `cityscapes`.** Default is `coco80`
+  (81 classes, id 0 named `(null)`); `require_semantic_segmentation_alternative_model` switches
+  it to **19 Cityscapes classes: road, sidewalk, building, wall, fence, pole, traffic light,
+  traffic sign, vegetation, terrain, sky, person, rider, car, truck, bus, train, motorcycle,
+  bicycle**. That maps almost one-to-one onto the deployment route described above (brick road,
+  grass either side, trees left, buildings right) and runs **on the Aurora, costing the Jetson
+  nothing** — against 42.7 ms of Jetson GPU plus ~1.5–2 GB of PyTorch for `best_field_jetson.pt`.
+  **Untested on the actual route**: Cityscapes is trained on car-perspective German streets, so
+  whether it calls a campus brick footpath seen from 0.73 m `road` has to be measured before any
+  of this is relied on. It is still a closed set — a cardboard box is unlabelled in both sets,
+  so it does not replace the geometric layer. Switching is DEVICE-WIDE state that persists after
+  the process exits (`--alt-model coco80` puts it back).
+- The mask from the SDK is the **raw label map** (640×480, 1 byte = class id), not the colourised
+  picture the vendor node publishes. Test `mask == 11` directly.
+- **2D lidar: the device claims it but no data comes out.** `get_last_device_basic_info` reports
+  `hwfeature` bit 0 = `HW_FEATURE_BIT_2D_LIDAR` (also bit 4 IMU, bit 17 CAMERA_COLOR_MODE — which
+  settles the `color_mode=MONO` confusion: the camera IS colour). But
+  `peek_recent_lidar_scan_singlelayer` returns NOT_READY on every attempt, including with
+  `set_raw_data_subscription` on and confirmed subscribed, and the vendor node's `scan` topic is
+  silent too. Either it is disabled in device config or the bit describes the model line. Moot in
+  practice — the robot's own LSLIDAR M10P already gives 360° at 12 Hz.
+- Device identity, for the record: `device_name` **Aurora S**, model 2.2.0, firmware 2.1.0-rtm
+  (2025-10-16). The bridge survived an Aurora power-cycle and 4 days of uptime; the vendor ROS
+  node did not recover from the same event (`robot_pose` went silent while `odom`/`map` kept
+  publishing), so restarting it is the fix when the pose stops.
+- The depth topic is stamped `camera_depth_optical_frame`, and **nothing publishes a transform
+  for that frame** — `tf_echo` reports it does not exist. Anything doing TF-based height
+  reasoning on Aurora depth fails silently until a static edge is added.
 Runs as an **independent TF tree** (`aurora_map → aurora_odom → aurora_base_link`), so it does not
 collide with the robot's `map → odom → base_link`. For a standalone test without the robot, first
 `export ROS_MASTER_URI=http://localhost:11311` (roslaunch then starts its own roscore).
@@ -205,6 +329,10 @@ rostopic hz /slamware_ros_sdk_server_node/robot_pose   # Aurora visual-SLAM pose
 ```
 
 ## Architecture
+
+> **Historical.** This describes the off-board split the `Detect/` nodes were written for. As of
+> 2026-08-26 everything runs on the Jetson and the PC only does remote development — see Current
+> Focus above. The topic flows below still describe how the nodes talk to each other.
 
 Off-board processing: the robot streams camera images over a 5GHz USB network card to an Ubuntu PC, which handles all computation and sends velocity commands back.
 
