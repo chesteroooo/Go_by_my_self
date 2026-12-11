@@ -42,7 +42,7 @@ while true; do
   echo "   5) Aurora built-in segmentation test             [GUI]"
   echo "   6) Aurora status monitor            (headless)"
   echo "  MANUAL"
-  echo "   7) Teleop panel  (pop-up window)                 [GUI]"
+  echo "   7) Teleop + 即時 RGB/光達（獨立視窗）  [避障關閉]"
   echo "  PAPER — TANET 2026 (deadline 08-15)"
   echo "   8) Capture paper dataset  color+depth+metadata   [GUI]"
   echo "   9) Capture + live best.pt overlay (see failures) [GUI]"
@@ -59,7 +59,12 @@ while true; do
     4) bash ~/Go_by_my_self/autopilot_test.sh ;;
     5) python3 "$ND/aurora/inspect_semantic_seg.py" ;;
     6) python3 "$ND/aurora/aurora_status.py" ;;
-    7) ensure_base; python3 "$ND/ros_teleop_panel.py" ;;
+    # 改用 teleop_live.sh：原本是 tkinter 彈出視窗版，在無螢幕的 Jetson 上根本
+    # 開不起來（選單標頭自己就寫 display: NONE），而且直接發 /cmd_vel 會跟
+    # avoid/safety_gate.py 搶同一個 topic —— 底盤聽最後到的那個，表現出來就是
+    # 走走停停。teleop_live.sh 改走 /cmd_vel_raw 經過閘門，並在面板上嵌入
+    # Aurora RGB、光達俯視，以及「車為什麼停」那行閘門狀態。
+    7) ensure_base; bash "$ND/teleop_live.sh" --no-avoid ;;
     8|9)
        read -rp "拍攝地點代號 (預設 A): " loc; loc="${loc//[[:space:]]/}"; loc="${loc:-A}"
        SEG=""; [ "$c" = "9" ] && SEG="--seg"

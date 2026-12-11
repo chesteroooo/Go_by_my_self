@@ -149,10 +149,121 @@ def run_gui(state, sim, is_shutdown):
     v_scale = make_scale(3, "Linear speed 線速度 (m/s)",   V_MIN, V_MAX, 0.01, V_DEFAULT)
     w_scale = make_scale(4, "Angular speed 角速度 (rad/s)", W_MIN, W_MAX, 0.05, W_DEFAULT)
 
+    # ── 即時畫面（--view 開啟時）──────────────────────────────────────
+    # 每個串流各自一個獨立視窗（tk.Toplevel），不塞在遙控面板底下 —— 這樣可以
+    # 分別搬位置、縮放，也可以只關掉其中一個。關掉的視窗不會再被抓圖。
+    #
+    # 影像由 aurora_viewer.py 算好（RGB 直出、光達畫成俯視圖），這裡只定時抓
+    # 單張貼上去 —— 渲染邏輯只留一份，不在兩個程式裡各寫一次。
+    #
+    # 用 tk 原生 PhotoImage 吃 **PPM raw bytes**，不經過 PIL：車上的 python3-pil
+    # 沒有 ImageTk（`cannot import name 'ImageTk'`），裝它要外網。實測 Tk 8.6 下
+    # PPM raw 可以、PPM base64 不行、PNG base64 可以；選 PPM 是因為不用壓縮。
+    if VIEW_PORT[0]:
+        import urllib.request
+        import numpy as _np
+        import cv2 as _cv2
+
+        vbase = "http://127.0.0.1:%d" % VIEW_PORT[0]
+
+        gate_lbl = tk.Label(root, text="—", font=("Arial", 9), bg=PANEL, fg=SUB,
+                            width=46, pady=5, wraplength=340, justify="left")
+        gate_lbl.grid(row=5, column=0, padx=14, pady=(8, 2), sticky="ew")
+
+        wins = {}
+        for i, (key, title, w) in enumerate((("rgb", "Aurora RGB", 480),
+                                             ("lidar", "光達 360° 俯視", 460))):
+            top = tk.Toplevel(root)
+            top.title(title)
+            top.configure(bg="#0e1013")
+            top.geometry("+%d+%d" % (60 + i * 520, 60))
+            lab = tk.Label(top, bg="#0e1013", fg=SUB, text="等待畫面…",
+                           font=("Arial", 10))
+            lab.pack(padx=6, pady=6)
+            # 關掉視窗只是停止抓那一路，不要連遙控面板一起收掉。
+            top.protocol("WM_DELETE_WINDOW",
+                         lambda k=key: (wins[k]["win"].destroy(),
+                                        wins[k].__setitem__("alive", False)))
+            wins[key] = {"win": top, "lab": lab, "w": w, "alive": True, "keep": None}
+
+        def grab(which, max_w):
+            """下載＋解碼＋轉 PPM bytes（在背景執行緒跑，不碰 Tk）。"""
+            with urllib.request.urlopen(vbase + "/f/" + which, timeout=1.5) as r:
+                buf = _np.frombuffer(r.read(), _np.uint8)
+            img = _cv2.imdecode(buf, _cv2.IMREAD_COLOR)
+            if img is None:
+                return None
+            h, wd = img.shape[:2]
+            if wd != max_w:
+                img = _cv2.resize(img, (max_w, max(1, int(h * max_w / wd))))
+            h, wd = img.shape[:2]
+            rgb = _cv2.cvtColor(img, _cv2.COLOR_BGR2RGB)
+            return b"P6\n%d %d\n255\n" % (wd, h) + rgb.tobytes()
+
+        # 抓圖放背景執行緒：原本在 Tk 執行緒裡同步 urlopen（每張 timeout 1.5 s），
+        # 影像伺服器一慢，整個視窗就卡住 —— 連 120 ms 的心跳 tick() 也停，0.6 s
+        # watchdog 判定 UI 凍結就停車，遙控變成走走停停。現在 Tk 執行緒只負責
+        # 把背景抓好的 PPM 貼上去（PhotoImage 必須在 Tk 執行緒建立）。
+        latest = {"lock": threading.Lock(), "img": {}, "gate": None}
+
+        def fetcher():
+            while not is_shutdown():
+                t0 = time.time()
+                for key, c in list(wins.items()):
+                    if not c["alive"]:
+                        continue
+                    try:
+                        data = grab(key, c["w"])
+                    except Exception:
+                        data = b""
+                    with latest["lock"]:
+                        latest["img"][key] = data
+                try:
+                    with urllib.request.urlopen(vbase + "/status", timeout=1.0) as r:
+                        g = json.loads(r.read().decode()).get("gate", "")
+                except Exception:
+                    g = None
+                with latest["lock"]:
+                    latest["gate"] = ("ok", g) if g is not None else ("err", None)
+                time.sleep(max(0.05, 0.25 - (time.time() - t0)))   # ~4 Hz
+
+        threading.Thread(target=fetcher, daemon=True).start()
+
+        def refresh():
+            if is_shutdown():
+                return
+            with latest["lock"]:
+                imgs, latest["img"] = latest["img"], {}
+                gate, latest["gate"] = latest["gate"], None
+            for key, data in imgs.items():
+                c = wins.get(key)
+                if c is None or not c["alive"]:
+                    continue
+                if data:
+                    ph = tk.PhotoImage(data=data)
+                    c["keep"] = ph            # PhotoImage 要自己留參考，否則被 GC
+                    c["lab"].configure(image=ph, text="")
+                elif data is not None:
+                    c["lab"].configure(image="", text="（無畫面）")
+            if gate is not None:
+                if gate[0] == "ok":
+                    g = gate[1]
+                    gate_lbl.configure(
+                        text=g or "(safety_gate 沒在跑)",
+                        fg=("#ff9b9b" if g.startswith("STOP") else
+                            "#ffd98a" if g.startswith(("SLOW", "CREEP")) else
+                            "#9bdfa8" if g.startswith("clear") else SUB))
+                else:
+                    gate_lbl.configure(text="連不到 %s" % vbase, fg=SUB)
+            root.after(100, refresh)          # 只貼圖，不會卡
+
+        root.after(400, refresh)
+
+
     tk.Label(root, text="按住才會動，放開就停 · 關窗自動停車\n"
                         "W/S 前後 · A/D 原地轉 · Q/E/Z/C 弧線 · SPACE 停",
              font=("Arial", 9), bg=BG, fg=SUB, justify="center"
-             ).grid(row=5, column=0, pady=(6, 12))
+             ).grid(row=6, column=0, pady=(6, 12))
 
     # ── 鍵盤（處理 X11 autorepeat：放開後 60ms 內又按下 = 假放開，忽略）──
     KEYS = {"w", "a", "s", "d", "q", "e", "z", "c", "up", "down", "left", "right"}
@@ -241,6 +352,22 @@ PAGE = """<!DOCTYPE html>
   .slider input { width: 100%; margin-top: 6px; accent-color: #4a7fd6; }
   .slider b { color: #e8eaed; font-variant-numeric: tabular-nums; }
   #hint { font-size: .75rem; color: #6b7178; margin: 8px 12px 16px; text-align: center; line-height: 1.5; }
+  #viewwrap { margin: 10px 0 4px; width: 318px; }
+  #views { display: grid; grid-template-columns: 1fr; gap: 8px; }
+  #views figure { margin: 0; background: #1c2026; border: 1px solid #3a4048;
+                  border-radius: 10px; padding: 6px; }
+  #views figcaption { font-size: .62rem; color: #9aa0a6; margin-bottom: 4px; }
+  #views img { display: block; width: 100%; height: auto; border-radius: 6px;
+               background: #0e1013; }
+  #gate { font-size: .72rem; line-height: 1.5; margin-bottom: 8px; padding: 6px 9px;
+          border-radius: 8px; background: #1c2026; border: 1px solid #3a4048;
+          color: #9aa0a6; word-break: break-word; }
+  #gate.stop { background: #3a1c1c; border-color: #7a3030; color: #ff9b9b; font-weight: 700; }
+  #gate.slow { background: #3a331c; border-color: #7a6a30; color: #ffd98a; }
+  #gate.go   { background: #1c3a22; border-color: #306a3c; color: #9bdfa8; }
+  #vtoggle { margin-top: 8px; width: 100%; height: 34px; font-size: .78rem;
+             border: 1px solid #3a4048; border-radius: 9px; background: #1c2026;
+             color: #cfd4da; }
 </style>
 </head>
 <body oncontextmenu="return false">
@@ -248,6 +375,15 @@ PAGE = """<!DOCTYPE html>
 <div id="status">connecting…</div>
 
 <div id="pad">__PAD_BUTTONS__</div>
+
+<div id="viewwrap" hidden>
+  <div id="gate">—</div>
+  <div id="views">
+    <figure><figcaption>Aurora RGB</figcaption><img id="vrgb" alt="Aurora 彩色影像"></figure>
+    <figure><figcaption>光達 360° 俯視</figcaption><img id="vlid" alt="光達俯視圖"></figure>
+  </div>
+  <button id="vtoggle">暫停影像（省頻寬）</button>
+</div>
 
 <button id="estop">STOP&nbsp;(SPACE)</button>
 
@@ -357,6 +493,38 @@ wSlider.addEventListener('change', () => wSlider.blur());
 updateUI();
 </script>
 </body>
+<script>
+// 即時影像區（--view 開啟時才顯示）。影像由 aurora_viewer.py 提供，
+// 跑在同一台機器的另一個埠；用 location.hostname 組出網址，這樣不管你是從
+// 10.0.11.2 還是 192.168.0.100 連進來都對得到。
+const VIEW_PORT = __VIEW_PORT__;
+if (VIEW_PORT) {
+  const base = 'http://' + location.hostname + ':' + VIEW_PORT;
+  const wrap = document.getElementById('viewwrap');
+  const rgb = document.getElementById('vrgb'), lid = document.getElementById('vlid');
+  const gate = document.getElementById('gate'), btn = document.getElementById('vtoggle');
+  let on = true;
+  const start = () => { rgb.src = base + '/s/rgb'; lid.src = base + '/s/lidar'; };
+  // 停止 MJPEG 要把 src 清掉，光是 hidden 連線還是開著、頻寬照吃。
+  const stop  = () => { rgb.removeAttribute('src'); lid.removeAttribute('src'); };
+  wrap.hidden = false;
+  start();
+  btn.onclick = () => { on = !on; on ? start() : stop();
+    btn.textContent = on ? '暫停影像（省頻寬）' : '恢復影像'; };
+  async function poll() {
+    try {
+      const j = await (await fetch(base + '/status')).json();
+      const g = j.gate || '(safety_gate 沒在跑)';
+      gate.textContent = g;
+      gate.className = g.startsWith('STOP') ? 'stop'
+                     : (g.startsWith('SLOW') || g.startsWith('CREEP')) ? 'slow'
+                     : g.startsWith('clear') ? 'go' : '';
+    } catch (e) { gate.textContent = '連不到 ' + base; gate.className = ''; }
+    setTimeout(poll, 400);
+  }
+  poll();
+}
+</script>
 </html>
 """
 
@@ -374,6 +542,13 @@ PAGE = (PAGE
         .replace("__W_DEF__", str(W_DEFAULT)))
 
 
+def page_with_view(view_port):
+    return PAGE.replace("__VIEW_PORT__", str(int(view_port)))
+
+
+VIEW_PORT = [0]        # 由 main() 設定，供 handler 取用
+
+
 def make_handler(state, sim):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -389,7 +564,7 @@ def make_handler(state, sim):
 
         def do_GET(self):
             if self.path in ("/", "/index.html"):
-                body = PAGE.encode("utf-8")
+                body = page_with_view(VIEW_PORT[0]).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
@@ -459,9 +634,18 @@ def main():
     ap.add_argument("--web", action="store_true",
                     help="改用瀏覽器面板（Windows/手機遠端遙控）")
     ap.add_argument("--port", type=int, default=PORT, help="網頁版埠號")
+    ap.add_argument("--view", nargs="?", type=int, const=8766, default=0,
+                    metavar="PORT",
+                    help="在面板上顯示 Aurora RGB 與光達俯視（需要 aurora_viewer.py "
+                         "在跑，預設埠 8766）。影像會吃掉可觀的頻寬 —— 面板上有暫停鈕")
     ap.add_argument("--sim", action="store_true",
                     help="室內測試：不連 ROS，只在終端機印出指令")
-    args = ap.parse_args()
+    # parse_known_args，不是 parse_args：ROS 的 remap 參數（name:=newname）會
+    # 出現在 argv 裡，嚴格剖析會直接拒絕啟動。要讓遙控經過 avoid/safety_gate.py
+    # 必須能這樣改接線：
+    #     python3 ros_teleop_panel.py /cmd_vel:=/cmd_vel_raw --web
+    args, _ = ap.parse_known_args()
+    VIEW_PORT[0] = args.view          # handler 產生頁面時要用
 
     state = CmdState()
 
