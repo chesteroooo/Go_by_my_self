@@ -112,8 +112,10 @@ class TelemetryBuilder:
             "segmentId": projected["segmentId"],
             "progress": projected["progress"],
             "lateralM": abs(float(lateral)) if lateral is not None else 0.0,
-            "routeGraphVersion": self.route_version,
-            "routeGraphChecksum": self.route_checksum,
+            # 多場地時由投影器告訴我們這一段屬於哪張圖；單一場地的舊投影器沒有
+            # 這兩個欄位，就沿用建構時給的版本。
+            "routeGraphVersion": projected.get("routeGraphVersion", self.route_version),
+            "routeGraphChecksum": projected.get("routeGraphChecksum", self.route_checksum),
         }
 
     # ------------------------------------------------------------ envelope

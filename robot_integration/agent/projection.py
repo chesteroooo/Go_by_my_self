@@ -228,6 +228,84 @@ class SegmentProjector:
                                     "leg %r does not cover progress %.3f" % (leg_id, clamped))
 
 
+class SiteProjectors:
+    """
+    每個場地一個 SegmentProjector，依 leg 挑對的那一個。
+
+    校園與花創展場是兩張互不相連的路線圖。車子回報位置時，路線圖版本必須是
+    **這一段 leg 所屬的那張圖** —— 花創的 leg 若標成校園的版本，伺服器會以
+    ROUTE_VERSION_MISMATCH 整包拒絕；更糟的是，若剛好對得上，車會被畫在
+    另一個場地上。
+
+    * 實體 leg：看哪個場地的校正檔登錄了它。
+    * 合成 SIM_<FROM>_<TO>：看哪張圖同時有這兩個站。
+
+    回傳的 dict 多帶 routeGraphVersion / routeGraphChecksum，由呼叫端放進遙測。
+    """
+
+    def __init__(self, projectors) -> None:
+        self.projectors = list(projectors)
+        if not self.projectors:
+            raise ValueError("at least one site projector is required")
+
+    @property
+    def approved(self) -> bool:
+        return any(projector.approved for projector in self.projectors)
+
+    def status(self) -> dict:
+        per_site = {projector.route_version: projector.status() for projector in self.projectors}
+        return {
+            "approved": self.approved,
+            "status": ",".join("%s=%s" % (version, item["status"]) for version, item in per_site.items()),
+            "legs": sorted(leg for item in per_site.values() for leg in item["legs"]),
+            "sites": per_site,
+        }
+
+    def _for_leg(self, leg_id: str) -> "SegmentProjector":
+        if str(leg_id).startswith(SYNTHETIC_LEG_PREFIX):
+            parts = str(leg_id).split("_")
+            stops = set(parts[1:3]) if len(parts) == 3 else set()
+            for projector in self.projectors:
+                nodes = {node["id"] for node in projector.route_graph.get("nodes", [])}
+                if stops and stops <= nodes:
+                    return projector
+            raise ProjectionUnavailable("ROUTE_SEGMENT_NOT_ALLOWED",
+                                        "no site has both stops of %r" % leg_id)
+        for projector in self.projectors:
+            if leg_id in projector.calibration.get("legs", {}):
+                return projector
+        raise ProjectionUnavailable("LEG_NOT_CALIBRATED", "no site calibrates leg %r" % leg_id)
+
+    def project(self, leg_id: str, leg_progress: float, allowed_segment_ids=None) -> dict:
+        projector = self._for_leg(leg_id)
+        projected = projector.project(leg_id, leg_progress, allowed_segment_ids)
+        return {**projected,
+                "routeGraphVersion": projector.route_version,
+                "routeGraphChecksum": projector.route_checksum}
+
+
+def build_site_projectors(calibration_dir, route_graphs: dict) -> SiteProjectors:
+    """
+    route_graphs：{version: graph}，來自 vendored contract。每張圖配上
+    calibration_dir 裡 routeGraphVersion 相符的 calibration*.json；找不到就是
+    「沒有校正」—— 實體 leg 送 route: null，合成 leg 照樣能投影。
+    """
+    calibrations = {}
+    for path in sorted(Path(calibration_dir).glob("calibration*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        version = data.get("routeGraphVersion")
+        if version in calibrations:
+            raise ValueError("two calibration files claim route graph %r" % version)
+        calibrations[version] = data
+    return SiteProjectors(
+        SegmentProjector(calibrations.get(version), version, graph["checksum"], graph)
+        for version, graph in route_graphs.items()
+    )
+
+
 class ProgressMonotonic:
     """
     進度只往前，除非明確重新對線。

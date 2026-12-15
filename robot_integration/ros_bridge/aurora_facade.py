@@ -124,7 +124,12 @@ class LegRegistry:
     def verify_map(self, leg_id: str, hasher=None) -> None:
         """載入前比對 SHA-256。不符即拒絕 —— 地圖換掉了就不是簽核過的那條路線。"""
         path = self.map_path(leg_id)
-        expected = self.legs[leg_id]["sha256"]
+        expected = self.legs[leg_id].get("sha256")
+        if not expected:
+            # 已登錄名稱、但還沒錄圖登錄 checksum 的路段（例如剛開的花創展場）。
+            # 沒有簽過的 checksum 就沒有「對的那張圖」可比，一律拒絕。
+            raise AuroraError("MAP_NOT_REGISTERED",
+                              "leg %r has no registered map checksum yet" % leg_id)
         if not path.exists():
             raise AuroraError("MAP_FILE_MISSING", "%s does not exist" % path.name)
         actual = (hasher or _sha256_file)(path)

@@ -116,7 +116,8 @@ def check_plan(plan, sim=True):
 
 
 def build(leg, src_file, stcm_path, outdir, png, min_step):
-    src, dst = leg.split("_")[:2]
+    # 站名取最後兩段：A_B → A, B；HC_MAIN_SIDE → MAIN, SIDE（plan_MAIN_SIDE.csv）
+    src, dst = leg.split("_")[-2:]
     ids, pts = load_kf(src_file) if str(src_file).endswith(".csv") else (None, None)
     if ids is None:                            # 直接讀 .stcm：先 dump 成 CSV 再算 trim
         sys.exit("!! --maps 模式請先用 extract_oneway.py --dump-kf 產生 CSV")

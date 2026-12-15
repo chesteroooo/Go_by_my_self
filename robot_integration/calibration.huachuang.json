@@ -1,0 +1,30 @@
+{
+  "_comment": [
+    "花創展場的示意圖校正。和校園的 calibration.json 分開：兩個場地是兩張不同的路線圖。",
+    "",
+    "花創只有一條示意邊（edge-main-gate-side-gate，大門經展場右側到側門），兩段路線各自",
+    "整條對應這條邊：大門→側門正向、側門→大門反向。沒有切分點，所以不需要實地量測。",
+    "",
+    "示意圖不是等比例的（展場右側那段畫得比實際長或短都有可能），所以網站上的車",
+    "只代表「走到這段路的幾成」，不代表精確位置 —— 這正是網站對外承諾的精度。",
+    "",
+    "★ status=approved 只授權『在地圖上畫車』。實車行駛的授權另外由",
+    "  physical-route-manifest.huachuang.v1.json 的 capabilityEnabled 與資料庫的",
+    "  route_validation_enabled 控制，兩者皆為 false，本檔案不影響它們。"
+  ],
+  "status": "approved",
+  "routeGraphVersion": "huachuang-two-stop-route-v1",
+  "routeGraphChecksum": "sha256:213495fbc05faf8d4f2a799e99e644fcf08e67d597da3c03747aa4c5caabfb04",
+  "legs": {
+    "HC_MAIN_SIDE": {
+      "segments": [
+        { "segmentId": "edge-main-gate-side-gate", "fromProgress": 0.0, "toProgress": 1.0, "edgeFrom": 0.0, "edgeTo": 1.0 }
+      ]
+    },
+    "HC_SIDE_MAIN": {
+      "segments": [
+        { "segmentId": "edge-main-gate-side-gate", "fromProgress": 0.0, "toProgress": 1.0, "edgeFrom": 1.0, "edgeTo": 0.0 }
+      ]
+    }
+  }
+}

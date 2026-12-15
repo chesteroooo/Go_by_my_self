@@ -46,7 +46,8 @@ sys.path.insert(0, str(REPO_ROOT / "agent"))
 
 from bridge_client import BridgeClient, BridgeHardware, BridgeUnavailable  # noqa: E402
 from contract import ContractError, ROUTE_CHECKSUM, ROUTE_GRAPH, ROUTE_VERSION, command_event, validate_command  # noqa: E402
-from projection import ProgressMonotonic, SegmentProjector  # noqa: E402
+import contract as _contract  # noqa: E402
+from projection import ProgressMonotonic, build_site_projectors  # noqa: E402
 from telemetry import (  # noqa: E402
     OutOfOrder,
     RateLimited,
@@ -418,9 +419,10 @@ def main() -> None:
                                              "state/python-agent-ledger.json")))
     hardware = build_hardware(adapter)
 
-    # route graph 供合成 SIM_* leg 使用；實體 leg 只看 calibration.json。
-    projector = SegmentProjector.from_path(REPO_ROOT / "calibration.json",
-                                           ROUTE_VERSION, ROUTE_CHECKSUM, ROUTE_GRAPH)
+    # 每個場地一張路線圖、一份校正檔（calibration*.json，依 routeGraphVersion 配對）。
+    # 舊版 vendored contract 只有一張圖，沒有 ROUTE_GRAPHS —— 那就只投影校園。
+    route_graphs = getattr(_contract, "ROUTE_GRAPHS", None) or {ROUTE_VERSION: ROUTE_GRAPH}
+    projector = build_site_projectors(REPO_ROOT, route_graphs)
     if not projector.approved:
         print("[agent] physical-to-schematic calibration is %r — physical legs will send "
               "route=null (synthetic SIM_* legs still project)"

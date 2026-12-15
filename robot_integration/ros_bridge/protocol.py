@@ -41,9 +41,12 @@ WATCHDOG_TIMEOUT_S = 3.0
 
 MAX_FRAME_BYTES = 64 * 1024
 
-# 八段示教路線。這是唯一允許的 leg 集合；不在其中一律拒絕。
+# 示教路線。這是唯一允許的 leg 集合；不在其中一律拒絕。
+#   校園：八段 A–D。
+#   花創展場：大門→側門、側門→大門。與校園完全分開，沒有任何一段跨兩個場地。
 ALLOWED_LEG_IDS = frozenset({
     "A_B", "B_A", "B_C", "C_B", "C_D", "D_C", "A_D", "D_A",
+    "HC_MAIN_SIDE", "HC_SIDE_MAIN",
 })
 
 OPS = frozenset({"keepalive", "start_leg", "cancel", "status", "health", "telemetry"})
@@ -59,7 +62,7 @@ class ProtocolError(Exception):
 
 def valid_leg_id(value: object, allow_synthetic: bool = False) -> bool:
     """
-    legId 必須正好是八段其中之一。不做正則寬鬆比對，直接查集合。
+    legId 必須正好是 ALLOWED_LEG_IDS 其中之一。不做正則寬鬆比對，直接查集合。
 
     allow_synthetic 只給 mock bridge 用：contract 允許 `SIM_*` 的合成 leg
     （見上游 contract.py 的 synthetic_leg 判斷），但**實機 bridge 絕不能接受**

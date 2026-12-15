@@ -141,9 +141,19 @@ class ShippedRegistry(unittest.TestCase):
         self.registry = LegRegistry(REPO_ROOT / "legs.json")
 
     def test_all_eight_legs_present_with_checksums(self):
-        self.assertEqual(len(self.registry.legs), 8)
-        for leg_id, entry in self.registry.legs.items():
+        campus = {leg_id: entry for leg_id, entry in self.registry.legs.items() if not leg_id.startswith("HC_")}
+        self.assertEqual(len(campus), 8)
+        for leg_id, entry in campus.items():
             self.assertRegex(entry["sha256"], r"^[0-9a-f]{64}$", leg_id)
+            self.assertTrue(entry["map"].endswith(".stcm"), leg_id)
+
+    def test_huachuang_legs_are_unsigned_or_properly_signed(self):
+        # 花創展場兩段：錄圖前 sha256 是 null（bridge 會拒絕），登錄後必須是完整 checksum。
+        huachuang = {leg_id: entry for leg_id, entry in self.registry.legs.items() if leg_id.startswith("HC_")}
+        self.assertEqual(sorted(huachuang), ["HC_MAIN_SIDE", "HC_SIDE_MAIN"])
+        for leg_id, entry in huachuang.items():
+            if entry["sha256"] is not None:
+                self.assertRegex(entry["sha256"], r"^[0-9a-f]{64}$", leg_id)
             self.assertTrue(entry["map"].endswith(".stcm"), leg_id)
 
     def test_mapping_is_still_unapproved(self):
@@ -152,7 +162,7 @@ class ShippedRegistry(unittest.TestCase):
     def test_registry_accepts_a_string_path(self):
         """bridge.py 用 os.path.join 組路徑，傳進來的是 str 不是 Path。"""
         registry = LegRegistry(str(REPO_ROOT / "legs.json"))
-        self.assertEqual(len(registry.legs), 8)
+        self.assertEqual(registry.legs, self.registry.legs)
 
     def test_unknown_leg_is_refused(self):
         with self.assertRaises(AuroraError) as caught:

@@ -8,7 +8,11 @@
     "",
     "★ mappingStatus 仍是 unapproved：A/B/C/D 對應哪四個公開站點尚未由 robot team",
     "  與校方簽核，因此本表只能用於驗證檔案完整性，不足以授權實車行駛。",
-    "  實際授權由 contracts/physical-route-manifest.v1.json 的 capabilityEnabled 控制。"
+    "  實際授權由 contracts/physical-route-manifest.v1.json 的 capabilityEnabled 控制。",
+    "",
+    "花創展場（HC_MAIN_SIDE、HC_SIDE_MAIN）是另一個場地，與校園八段完全分開。",
+    "這兩段在現場錄圖、示教之前 sha256 是 null —— bridge 會以 MAP_NOT_REGISTERED 拒絕。",
+    "錄好之後用 scripts/register_leg.py 寫入 checksum、長度與 waypoint 數，不要手改。"
   ],
   "mappingStatus": "unapproved",
   "checksumsRecordedAt": "2026-08-29",
@@ -70,6 +74,20 @@
       "sha256": "378cdb36fbed06dc27cb5b79447c00f0e3b832039b2803c7ea192e4a3094eee8",
       "lengthM": 432.7,
       "waypoints": 752
+    },
+    "HC_MAIN_SIDE": {
+      "map": "HC_MAIN_SIDE.stcm",
+      "plan": "routes_HC_MAIN_SIDE/plan_MAIN_SIDE.csv",
+      "sha256": null,
+      "lengthM": null,
+      "waypoints": null
+    },
+    "HC_SIDE_MAIN": {
+      "map": "HC_SIDE_MAIN.stcm",
+      "plan": "routes_HC_SIDE_MAIN/plan_SIDE_MAIN.csv",
+      "sha256": null,
+      "lengthM": null,
+      "waypoints": null
     }
   }
 }

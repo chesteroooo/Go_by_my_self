@@ -222,8 +222,9 @@ class ShippedState(unittest.TestCase):
         if self.shipped.get("status") != "approved":
             return
         legs = self.shipped.get("legs", {})
-        self.assertEqual(sorted(legs), sorted(json.loads(
-            (REPO_ROOT / "legs.json").read_text(encoding="utf-8"))["legs"]))
+        # 校園的校正只涵蓋校園的八段；花創展場有自己的 calibration.huachuang.json。
+        self.assertEqual(sorted(legs), sorted(leg for leg in json.loads(
+            (REPO_ROOT / "legs.json").read_text(encoding="utf-8"))["legs"] if not leg.startswith("HC_")))
         edge_ids = {edge["id"] for edge in ROUTE_GRAPH["edges"]}
         for leg_id, leg in legs.items():
             spans = leg["segments"]
