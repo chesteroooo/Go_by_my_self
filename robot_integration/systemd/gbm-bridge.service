@@ -1,7 +1,14 @@
 [Unit]
 Description=GBM ros_bridge (telemetry only; cannot drive the base)
 After=gbm-aurora.service gbm-base.service
-Requires=gbm-aurora.service gbm-base.service
+# Wants 而不是 Requires：Requires 時，只要開機那一刻 gbm-aurora 起不來（Aurora 比
+# Jetson 晚通電、網路線沒接好），這裡的啟動就直接判定「相依失敗」而放棄，之後
+# Aurora 接上、gbm-aurora 自己重試成功了，bridge 也永遠不會再試。2026-12-16 就是
+# 這樣：重開機後 Aurora 沒接，修好了 bridge/agent 仍停著，要手動啟動。
+# 「Aurora 要先起來」改由下面的 ExecStartPre 把關，失敗就照 Restart 重試。
+Wants=gbm-aurora.service gbm-base.service
+# 不設啟動次數上限：Aurora 可能好幾分鐘後才接上，重試間隔已經是 30 秒。
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -18,6 +25,9 @@ Environment=GBM_BRIDGE_SOCKET=/tmp/gbm-ros-bridge.sock
 #   要讓車能動，是一個要有人在場才該做的決定 —— 用 scripts/start_supervised_drive.sh
 #   手動停掉這個服務再起，不是改這一行。
 Environment=CMD_VEL_TOPIC=/gbm_telemetry_only_cmd_vel
+# Aurora SLAM 與底盤都已經起來才開始；還沒好就以失敗結束，由 Restart 30 秒後重試。
+ExecStartPre=/bin/systemctl is-active --quiet gbm-aurora.service
+ExecStartPre=/bin/systemctl is-active --quiet gbm-base.service
 # -u：log 是這支服務唯一的觀測窗，被區塊緩衝的話出事當下什麼都看不到。
 ExecStart=/bin/bash -lc 'source /opt/ros/noetic/setup.bash && source /home/wheeltec/aurora_ros/devel/setup.bash && exec python3 -u ros_bridge/bridge.py'
 # 重定位在圖資中心實測三次失敗一次，失敗時 bootstrap 會拒絕啟動並退出。

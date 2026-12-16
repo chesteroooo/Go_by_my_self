@@ -1,7 +1,10 @@
 [Unit]
 Description=GBM control-plane agent
 After=gbm-bridge.service
-Requires=gbm-bridge.service
+# Wants 而不是 Requires，理由同 gbm-bridge.service：開機時 bridge 起不來不該讓
+# agent 永久放棄。bridge 是否就緒由 ExecStartPre 等 socket 把關，等不到就重試。
+Wants=gbm-bridge.service
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
