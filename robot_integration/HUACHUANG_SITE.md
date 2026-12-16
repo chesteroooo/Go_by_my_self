@@ -8,8 +8,8 @@
 | 側門 `SIDE_GATE` → 大門 `MAIN_GATE` | `HC_SIDE` → `HC_MAIN` | `HC_SIDE_MAIN` | `~/maps/HC_SIDE_MAIN.stcm` | `routes_HC_SIDE_MAIN/plan_SIDE_MAIN.csv` |
 
 路線圖版本是 `huachuang-two-stop-route-v1`，只有一條示意邊 `edge-main-gate-side-gate`
-（大門 → 展場右側 → 側門）。網站與資料庫的部分在網站 repo 的
-`feat/huachuang-site`。
+（大門 → 展場右側 → 側門）。網站與資料庫的部分是網站 repo 的 PR #75（`main` 的
+`aebe7b3`），已同步到 staging，migration 已套用到 hosted staging。
 
 ## 程式碼已經準備好的部分
 
@@ -24,13 +24,17 @@
 
 ## 還沒做、要依序完成的
 
-### 1. 更新 vendored contract（網站 PR 合併後）
+### 1. ✅ 更新 vendored contract（2026-12-16 完成）
 
-車上的 `vendor/gateway/python_agent/contract.py` 還是只認校園那張圖。網站 PR 合併到
-`main` 之後，依 `PINNED_CONTRACT.md` 的更新規則，把 pin 改成合併後的完整 SHA，
-重新複製 `vendor/`（多了 `route-graph.huachuang-v1.json` 與
-`physical-route-manifest.huachuang.v1.json`），更新 `vendor/MANIFEST.sha256`，
-跑 `make verify-contract`。在這之前，agent 會以 `ROUTE_VERSION_MISMATCH` 拒絕花創的派車。
+網站 PR #75 合併為 `main` 的 `aebe7b3` 之後，pin 已改成
+`aebe7b39847ca9292d6191a0a3e6c381f20ee31f`（commit `2e94411`）：`vendor/` 重新複製
+（新增 `route-graph.huachuang-v1.json` 與 `physical-route-manifest.huachuang.v1.json`），
+`vendor/MANIFEST.sha256` 已更新，`verify_contract.py --remote` 通過，安全審查記錄在
+`PINNED_CONTRACT.md`。
+
+同一天也部署到車上：程式與 contract 已更新，HC 兩段已併入車上的 `legs.json`
+（`sha256` 仍為 `null`），bridge／agent 已重啟。部署前的備份在車上
+`~/Go_by_my_self/.deploy-backup-20261216-huachuang.tar`。
 
 ### 2. 現場錄圖與示教（每段一張圖，跟校園一樣）
 
