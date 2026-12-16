@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "routeGraphVersion": "huachuang-two-stop-route-v1",
+  "routeGraphChecksum": "sha256:213495fbc05faf8d4f2a799e99e644fcf08e67d597da3c03747aa4c5caabfb04",
+  "capabilityEnabled": false,
+  "mappingStatus": "unapproved",
+  "stopMappings": {
+    "HC_MAIN": null,
+    "HC_SIDE": null
+  },
+  "legs": [
+    { "legId": "HC_MAIN_SIDE", "physicalFrom": "HC_MAIN", "physicalTo": "HC_SIDE", "allowedSegmentIds": [] },
+    { "legId": "HC_SIDE_MAIN", "physicalFrom": "HC_SIDE", "physicalTo": "HC_MAIN", "allowedSegmentIds": [] }
+  ]
+}

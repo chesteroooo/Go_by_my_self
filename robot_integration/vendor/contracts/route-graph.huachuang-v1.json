@@ -1,0 +1,55 @@
+{
+  "version": "huachuang-two-stop-route-v1",
+  "checksum": "sha256:213495fbc05faf8d4f2a799e99e644fcf08e67d597da3c03747aa4c5caabfb04",
+  "viewBox": [
+    0,
+    0,
+    1000,
+    650
+  ],
+  "nodes": [
+    {
+      "id": "MAIN_GATE",
+      "x": 430,
+      "y": 130
+    },
+    {
+      "id": "SIDE_GATE",
+      "x": 430,
+      "y": 520
+    }
+  ],
+  "edges": [
+    {
+      "id": "edge-main-gate-side-gate",
+      "fromNodeId": "MAIN_GATE",
+      "toNodeId": "SIDE_GATE",
+      "points": [
+        [
+          800,
+          130
+        ],
+        [
+          800,
+          520
+        ]
+      ]
+    }
+  ],
+  "locations": [
+    {
+      "code": "MAIN_GATE",
+      "name": "大門",
+      "detail": "花創展場正門",
+      "routeNodeId": "MAIN_GATE",
+      "active": true
+    },
+    {
+      "code": "SIDE_GATE",
+      "name": "側門",
+      "detail": "花創展場側門",
+      "routeNodeId": "SIDE_GATE",
+      "active": true
+    }
+  ]
+}

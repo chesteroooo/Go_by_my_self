@@ -24,7 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parent
 VENDOR = REPO_ROOT / "vendor"
 MANIFEST = VENDOR / "MANIFEST.sha256"
 
-PINNED_SHA = "a59b892f8fbc775e62e5df4f20b456f8b71e9c9f"
+PINNED_SHA = "aebe7b39847ca9292d6191a0a3e6c381f20ee31f"
 RAW_BASE = "https://raw.githubusercontent.com/ericchen2023/go-by-myself-website/%s/" % PINNED_SHA
 
 # vendor 內的相對路徑 → 網站 repo 內的相對路徑

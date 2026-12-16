@@ -41,7 +41,7 @@
         "legCount": { "type": "integer", "minimum": 1 },
         "fromStopCode": { "$ref": "#/$defs/stopCode" },
         "toStopCode": { "$ref": "#/$defs/stopCode" },
-        "routeGraphVersion": { "type": "string", "const": "ndhu-four-stop-route-v5" },
+        "routeGraphVersion": { "type": "string", "enum": ["ndhu-four-stop-route-v5", "huachuang-two-stop-route-v1"] },
         "routeGraphChecksum": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
         "actor": { "type": "string", "enum": ["sender", "recipient", "operator", "system"] }
       },
@@ -49,7 +49,7 @@
     }
   },
   "$defs": {
-    "stopCode": { "type": "string", "enum": ["LIBRARY", "ADMIN", "HSS1", "HSS2"] },
+    "stopCode": { "type": "string", "enum": ["LIBRARY", "ADMIN", "HSS1", "HSS2", "MAIN_GATE", "SIDE_GATE"] },
     "vehicleState": { "type": "string", "enum": ["idle", "preparing", "localizing", "moving", "at_stop", "safe_stopped", "returning_to_base", "fault"] }
   },
   "allOf": [

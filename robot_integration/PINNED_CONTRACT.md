@@ -6,8 +6,8 @@
 |---|---|
 | Repository | <https://github.com/ericchen2023/go-by-myself-website> |
 | Branch | `main`（protected） |
-| **Pinned commit** | **`a59b892f8fbc775e62e5df4f20b456f8b71e9c9f`** |
-| Pin 日期 | 2026-08-31（第三次；沿革見文末）|
+| **Pinned commit** | **`aebe7b39847ca9292d6191a0a3e6c381f20ee31f`** |
+| Pin 日期 | 2026-12-16（第四次；沿革見文末）|
 | Required checks 狀態 | `quality` / `browser` / `database` / `edge-contract` 全部 success |
 
 ## Contract 固定值
@@ -17,6 +17,11 @@ schemaVersion       : 2
 routeGraphVersion   : ndhu-four-stop-route-v5
 routeGraphChecksum  : sha256:903ad46062842c61458665472452f6f56bdeddd32c1f8bc6948214a5081ffd9e
 visible stops       : LIBRARY, ADMIN, HSS1, HSS2
+
+# 第二場地（花創展場），與校園圖完全分離
+routeGraphVersion   : huachuang-two-stop-route-v1
+routeGraphChecksum  : sha256:213495fbc05faf8d4f2a799e99e644fcf08e67d597da3c03747aa4c5caabfb04
+visible stops       : MAIN_GATE, SIDE_GATE
 ```
 
 ## Vendored 檔案
@@ -69,3 +74,24 @@ edge id 與節點座標，以及 `contract.py` 改為從 JSON 讀取版本／che
 
 車端的 `ALLOWED_LEG_IDS`、deadman watchdog、`allow_synthetic_legs=False`
 （實機 bridge 拒收 `SIM_*`）與 wheels-off 確認機制皆未受此變更影響。
+
+| 2026-12-16 | `aebe7b39847ca9292d6191a0a3e6c381f20ee31f` | **新增第二場地「花創展場」（網站 PR #75）。schema 與 `contract.py` 變動、新增一組 graph＋manifest，依更新規則第 5 條已重走安全審查。** |
+
+### 花創展場的安全審查紀錄（2026-12-16）
+
+網站端新增獨立的 `route-graph.huachuang-v1.json`（MAIN_GATE ↔ SIDE_GATE）與
+`physical-route-manifest.huachuang.v1.json`（HC_MAIN_SIDE、HC_SIDE_MAIN）。
+兩站與校園四站沒有共用的節點或邊，因此不存在跨場地的路徑。
+`contract.py` 改成每個場地各有一組 graph＋manifest：指令依它宣告的 `routeGraphVersion`
+驗證，leg 必須屬於同一個 graph 的 manifest，所以校園的 leg 不可能用花創的 graph 下發，反之亦然。
+
+| 閘門 | a59b892（校園） | aebe7b3（校園） | aebe7b3（花創，新） |
+|---|---|---|---|
+| `capabilityEnabled` | `false` | `false` | `false` |
+| `mappingStatus` | `unapproved` | `unapproved` | `unapproved` |
+| `allowedSegmentIds` | 八段全為 `[]` | 八段全為 `[]` | 兩段全為 `[]` |
+
+- 校園的 `physical-route-manifest.v1.json` 與 `route-graph.v5.json` 逐位元組未變。
+- `delivery-command` / `telemetry` schema 的 `routeGraphVersion` 改成兩值 enum，`stopCode` 加入 `MAIN_GATE`、`SIDE_GATE`。
+- 四個 required checks 在 `aebe7b3` 全部 success。
+- 車端的 `ALLOWED_LEG_IDS` 另外加入 `HC_MAIN_SIDE`、`HC_SIDE_MAIN`（車端 commit `15c0df3`），deadman、`allow_synthetic_legs=False` 與 wheels-off 確認機制不變。

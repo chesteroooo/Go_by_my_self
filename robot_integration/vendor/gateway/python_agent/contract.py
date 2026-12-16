@@ -14,10 +14,34 @@ from typing import Any
 
 CONTRACT_VERSION = 2
 _CONTRACTS = Path(__file__).parents[2] / "contracts"
-# Read the pinned graph rather than restating it: a copy here would drift from
-# the file the vehicle vendors, and the two disagreeing is not detectable from
-# either side alone.
-ROUTE_GRAPH = json.loads((_CONTRACTS / "route-graph.v5.json").read_text(encoding="utf-8"))
+# Read the pinned graphs rather than restating them: a copy here would drift
+# from the files the vehicle vendors, and the two disagreeing is not detectable
+# from either side alone.
+#
+# Each physical site has its own graph and its own physical manifest. A command
+# is checked against the graph it names, and its leg must belong to that same
+# graph's manifest — a campus leg can never run under the Huachuang graph.
+_SITE_FILES = (
+    ("route-graph.v5.json", "physical-route-manifest.v1.json"),
+    ("route-graph.huachuang-v1.json", "physical-route-manifest.huachuang.v1.json"),
+)
+
+
+def _load_site(graph_file: str, manifest_file: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    graph = json.loads((_CONTRACTS / graph_file).read_text(encoding="utf-8"))
+    manifest = json.loads((_CONTRACTS / manifest_file).read_text(encoding="utf-8"))
+    if manifest["routeGraphVersion"] != graph["version"] \
+            or manifest["routeGraphChecksum"] != graph["checksum"]:
+        raise RuntimeError(f"{manifest_file} is pinned to a different route graph")
+    return graph, manifest
+
+
+_SITES = [_load_site(graph_file, manifest_file) for graph_file, manifest_file in _SITE_FILES]
+ROUTE_GRAPHS: dict[str, dict[str, Any]] = {graph["version"]: graph for graph, _ in _SITES}
+PHYSICAL_MANIFESTS: dict[str, dict[str, Any]] = {graph["version"]: manifest for graph, manifest in _SITES}
+
+# The campus graph stays the default for callers that predate the second site.
+ROUTE_GRAPH = _SITES[0][0]
 ROUTE_VERSION = ROUTE_GRAPH["version"]
 ROUTE_CHECKSUM = ROUTE_GRAPH["checksum"]
 VEHICLE_STATES = {
@@ -25,12 +49,7 @@ VEHICLE_STATES = {
     "safe_stopped", "returning_to_base", "fault",
 }
 COMMAND_TYPES = {"DISPATCH", "OPEN_COMPARTMENT", "CANCEL", "RETURN_TO_BASE"}
-PHYSICAL_MANIFEST = json.loads(
-    (_CONTRACTS / "physical-route-manifest.v1.json").read_text(encoding="utf-8")
-)
-if PHYSICAL_MANIFEST["routeGraphVersion"] != ROUTE_VERSION \
-        or PHYSICAL_MANIFEST["routeGraphChecksum"] != ROUTE_CHECKSUM:
-    raise RuntimeError("physical route manifest is pinned to a different route graph")
+PHYSICAL_MANIFEST = PHYSICAL_MANIFESTS[ROUTE_VERSION]
 
 
 class ContractError(ValueError):
@@ -76,18 +95,20 @@ def validate_command(command: Any, vehicle_id: str, now: datetime | None = None)
         if not isinstance(preconditions, list) or not preconditions or not set(preconditions) <= VEHICLE_STATES:
             raise ContractError("ROBOT_STATE_INVALID", "dispatch preconditions are invalid")
         payload = command["payload"]
-        if payload.get("routeGraphVersion") != ROUTE_VERSION or payload.get("routeGraphChecksum") != ROUTE_CHECKSUM:
+        graph = ROUTE_GRAPHS.get(payload.get("routeGraphVersion"))
+        if graph is None or payload.get("routeGraphChecksum") != graph["checksum"]:
             raise ContractError("ROUTE_VERSION_MISMATCH", "route graph is not pinned to this agent")
+        manifest = PHYSICAL_MANIFESTS[graph["version"]]
         for field in ("phase", "legId", "legIndex", "legCount", "fromStopCode", "toStopCode"):
             if field not in payload:
                 raise ContractError("COMMAND_SCHEMA_INVALID", f"dispatch payload is missing {field}")
-        physical_leg = next((leg for leg in PHYSICAL_MANIFEST["legs"] if leg["legId"] == payload["legId"]), None)
+        physical_leg = next((leg for leg in manifest["legs"] if leg["legId"] == payload["legId"]), None)
         synthetic_leg = str(payload["legId"]).startswith("SIM_")
         if physical_leg is None and not synthetic_leg:
             raise ContractError("ROUTE_SEGMENT_NOT_ALLOWED", "physical leg is not in the pinned manifest")
         if physical_leg is not None and (
-            PHYSICAL_MANIFEST.get("capabilityEnabled") is not True
-            or PHYSICAL_MANIFEST.get("mappingStatus") != "approved"
+            manifest.get("capabilityEnabled") is not True
+            or manifest.get("mappingStatus") != "approved"
             or not physical_leg.get("allowedSegmentIds")
         ):
             raise ContractError("PHYSICAL_CAPABILITY_DISABLED", "physical route mapping is not approved")
