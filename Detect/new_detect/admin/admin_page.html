@@ -1,0 +1,704 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GBM 車輛後台</title>
+<style>
+  :root {
+    --bg: #0e1114; --panel: #161b20; --panel-2: #1c2228; --line: #2a323a;
+    --text: #dde3e8; --muted: #8a96a1; --faint: #5b6670;
+    --ok: #3fbf7f; --warn: #e6a23c; --bad: #e5534b; --info: #4aa3df; --accent: #f08a4b;
+    --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.45 "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; background: #0b0e11ee;
+    border-bottom: 1px solid var(--line); backdrop-filter: blur(6px); }
+  .top { display: flex; align-items: center; gap: 14px; padding: 10px 16px 6px; }
+  .top h1 { font-size: 16px; margin: 0; letter-spacing: .02em; font-weight: 600; }
+  .top h1 small { color: var(--muted); font-weight: 400; margin-left: 8px; }
+  .link { margin-left: auto; font-family: var(--mono); font-size: 12px; color: var(--muted); }
+  .bar { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 16px 10px; }
+  .chip { display: flex; align-items: baseline; gap: 6px; padding: 4px 10px; border-radius: 6px;
+    background: var(--panel); border: 1px solid var(--line); white-space: nowrap; }
+  .chip b { font-weight: 500; color: var(--muted); font-size: 12px; }
+  .chip span { font-family: var(--mono); font-size: 13px; }
+  .chip.ok { border-color: #2d6a4c; } .chip.ok span { color: var(--ok); }
+  .chip.warn { border-color: #7a5a24; } .chip.warn span { color: var(--warn); }
+  .chip.bad { border-color: #84332e; background: #2a1716; } .chip.bad span { color: var(--bad); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--faint);
+    margin-right: 5px; vertical-align: 1px; }
+  .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.bad { background: var(--bad); }
+
+  main { display: grid; grid-template-columns: repeat(12, 1fr); gap: 12px; padding: 12px 16px 24px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+    display: flex; flex-direction: column; min-width: 0; }
+  .panel > h2 { display: flex; align-items: center; gap: 8px; margin: 0; padding: 8px 12px;
+    font-size: 13px; font-weight: 600; border-bottom: 1px solid var(--line); }
+  .panel > h2 .meta { margin-left: auto; font: 12px var(--mono); color: var(--muted); font-weight: 400; }
+  .body { padding: 10px 12px; position: relative; flex: 1; }
+  .s4 { grid-column: span 4; } .s5 { grid-column: span 5; } .s3 { grid-column: span 3; }
+  @media (max-width: 1280px) { .s4, .s5, .s3 { grid-column: span 6; } }
+  @media (max-width: 760px) { .s4, .s5, .s3 { grid-column: span 12; } }
+
+  .view { position: relative; background: #07090b; border-radius: 6px; overflow: hidden;
+    aspect-ratio: 4 / 3; display: flex; align-items: center; justify-content: center; }
+  .view.wide { aspect-ratio: 416 / 224; }
+  .view img, .view canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .nosignal { position: absolute; inset: 0; display: none; flex-direction: column; align-items: center;
+    justify-content: center; gap: 6px; text-align: center; padding: 16px; background: #07090bf0;
+    color: var(--muted); font-size: 13px; }
+  .nosignal strong { color: var(--warn); font-size: 14px; }
+  .nosignal code { font: 12px var(--mono); color: var(--text); background: var(--panel-2);
+    padding: 2px 6px; border-radius: 4px; }
+  .view.stale .nosignal { display: flex; }
+  .legend { display: flex; align-items: center; gap: 8px; margin-top: 8px; font: 12px var(--mono); color: var(--muted); }
+  .legend .ramp { flex: 1; height: 8px; border-radius: 4px;
+    background: linear-gradient(90deg, #b00000, #ff5000, #ffd000, #40ff90, #00a0ff, #0000a0); }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .seg button { background: transparent; color: var(--muted); border: 0; padding: 2px 9px;
+    font: 12px var(--mono); cursor: pointer; }
+  .seg button.on { background: var(--panel-2); color: var(--text); }
+  .note { margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .note b { color: var(--text); font-weight: 500; font-family: var(--mono); }
+
+  /* 地圖模式 */
+  #mapc { display: none; cursor: grab; touch-action: none; }
+  #mapc.drag { cursor: grabbing; }
+  .mapmode #mapc { display: block; }
+  .mapmode #bev, .mapmode .nosignal { display: none !important; }
+  .maptools { display: none; align-items: center; gap: 10px; margin-bottom: 8px; font-size: 12px; color: var(--muted); }
+  .maptools.on { display: flex; }
+  .maptools select { background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+    border-radius: 5px; padding: 2px 6px; font: 12px var(--mono); }
+  .maphint { margin-left: auto; color: var(--faint); }
+
+  /* 遙控 */
+  .arm { width: 100%; padding: 10px; border-radius: 6px; border: 1px solid var(--line);
+    background: var(--panel-2); color: var(--text); font-size: 14px; font-weight: 600; cursor: pointer; }
+  .arm:disabled { opacity: .4; cursor: not-allowed; }
+  .arm.on { background: #13321f; border-color: var(--ok); color: var(--ok); }
+  .tmsg { min-height: 36px; margin: 8px 0; font-size: 12px; color: var(--muted); }
+  .tmsg.bad { color: var(--bad); }
+  .pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; user-select: none; touch-action: none; }
+  .pad button { aspect-ratio: 1.35; border-radius: 6px; border: 1px solid var(--line); background: var(--panel-2);
+    color: var(--text); font-size: 20px; cursor: pointer; }
+  .pad button.down { background: var(--accent); border-color: var(--accent); color: #111; }
+  .pad.disabled button { opacity: .35; cursor: not-allowed; }
+  .slider { display: grid; grid-template-columns: 70px 1fr 64px; align-items: center; gap: 8px; margin-top: 10px;
+    font-size: 12px; color: var(--muted); }
+  .slider output { font-family: var(--mono); color: var(--text); text-align: right; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  .estop { width: 100%; margin-top: 12px; padding: 12px; border-radius: 6px; border: 0; background: var(--bad);
+    color: #fff; font-size: 15px; font-weight: 700; letter-spacing: .1em; cursor: pointer; }
+  .keys { margin-top: 8px; font-size: 11px; color: var(--faint); }
+  .live { font: 12px var(--mono); color: var(--muted); margin-top: 8px; }
+
+  /* 系統狀態 */
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th { text-align: left; color: var(--faint); font-weight: 500; padding: 3px 4px; border-bottom: 1px solid var(--line); }
+  td { padding: 4px; border-bottom: 1px solid #20272e; }
+  td.num { font-family: var(--mono); text-align: right; }
+  td code { font: 11px var(--mono); color: var(--muted); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; margin-top: 10px; font-size: 12px; }
+  h3 { font-size: 12px; color: var(--faint); font-weight: 500; margin: 12px 0 4px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="top">
+    <h1>Go by myself 車輛後台<small>在車上執行，經 ssh tunnel 連線</small></h1>
+    <div class="link" id="link"><span class="dot"></span>連線中…</div>
+  </div>
+  <div class="bar" id="bar"></div>
+</header>
+
+<main>
+  <section class="panel s4">
+    <h2>魚眼影像<span class="meta" id="fisheyeMeta">—</span></h2>
+    <div class="body">
+      <div class="view" id="fisheyeView">
+        <img id="fisheye" alt="Aurora 魚眼影像">
+        <div class="nosignal"><strong>沒有魚眼影像</strong>
+          <span>Aurora 感測橋要加 <code>--preview</code> 才會送出</span>
+          <span><code>bash admin_up.sh start</code></span></div>
+      </div>
+      <div class="note">Aurora 640×480 廣角原始畫面（未去畸變）</div>
+    </div>
+  </section>
+
+  <section class="panel s4">
+    <h2>深度相機<span class="meta" id="depthMeta">—</span></h2>
+    <div class="body">
+      <div class="view wide" id="depthView">
+        <img id="depth" alt="Aurora 深度影像">
+        <div class="nosignal"><strong>沒有深度影像</strong>
+          <span>需要 <code>aurora_sensor_bridge.py</code>，並確認 Aurora 乙太網路線</span></div>
+      </div>
+      <div class="legend"><span>0.3 m</span><div class="ramp"></div><span>6 m</span></div>
+      <div class="note">黑色 = 沒有讀值。只有中央約 ±30° 的幾何可信。</div>
+    </div>
+  </section>
+
+  <section class="panel s4">
+    <h2>雷達畫面
+      <span class="seg" id="radarRange"><button data-r="4">4 m</button><button data-r="8" class="on">8 m</button><button data-r="15">15 m</button></span>
+      <span class="meta" id="lidarMeta">—</span></h2>
+    <div class="body">
+      <div class="view" id="radarView" style="aspect-ratio:1">
+        <canvas id="radar" width="720" height="720"></canvas>
+        <div class="nosignal"><strong>沒有光達資料</strong>
+          <span>需要 <code>avoid/lidar_fixed.sh</code>（M10P driver + scan_fix）</span></div>
+      </div>
+      <div class="note">最近點：<b id="nearest">—</b>　上方 = 車頭</div>
+    </div>
+  </section>
+
+  <section class="panel s5">
+    <h2><span id="bevTitle">車輛俯視圖</span>
+      <span class="seg" id="bevMode"><button data-m="bev" class="on">決策畫面</button><button data-m="map">地圖</button></span>
+      <span class="meta" id="bevMeta">—</span></h2>
+    <div class="body">
+      <div class="maptools" id="mapTools">
+        <label>地圖段 <select id="legSel"><option value="auto">自動判斷</option></select></label>
+        <span class="seg" id="mapView"><button data-v="follow" class="on">跟隨車</button><button data-v="all">全圖</button></span>
+        <span class="maphint">滾輪縮放、拖曳平移</span>
+      </div>
+      <div class="view" id="bevView" style="aspect-ratio: 720 / 800">
+        <img id="bev" alt="避障決策畫面">
+        <canvas id="mapc" width="720" height="800"></canvas>
+        <div class="nosignal"><strong>決策畫面還沒出來</strong><span>後台正在繪製第一張</span></div>
+      </div>
+      <div class="note" id="bevNote">與 straight_bypass 避障時跳出的畫面相同（avoid/bev_view.py）。</div>
+    </div>
+  </section>
+
+  <section class="panel s3">
+    <h2>遙控<span class="meta" id="teleTopic">—</span></h2>
+    <div class="body">
+      <button class="arm" id="arm">啟用遙控</button>
+      <div class="tmsg" id="tmsg">未啟用</div>
+      <div class="pad disabled" id="pad"></div>
+      <div class="slider"><label for="v">線速度</label><input type="range" id="v" step="0.05"><output id="vOut"></output></div>
+      <div class="slider"><label for="w">角速度</label><input type="range" id="w" step="0.05"><output id="wOut"></output></div>
+      <button class="estop" id="estop">緊急停止</button>
+      <div class="live" id="tlive">輸出 —</div>
+      <div class="keys">鍵盤：W/S 前後、A/D 原地轉、Q/E 前進弧線、Z/C 後退弧線、空白鍵 = 停。放開就停；切到別的視窗也會停。</div>
+    </div>
+  </section>
+
+  <section class="panel s4">
+    <h2>系統狀態<span class="meta" id="hostMeta">—</span></h2>
+    <div class="body">
+      <table><thead><tr><th>資料來源</th><th>話題</th><th style="text-align:right">Hz</th><th style="text-align:right">延遲</th></tr></thead>
+        <tbody id="topics"></tbody></table>
+      <h3>程式</h3><div class="grid2" id="procs"></div>
+      <h3>服務</h3><div class="grid2" id="services"></div>
+      <h3>其他</h3><div class="grid2" id="misc"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const TOPIC_LABEL = { fisheye: "魚眼", depth: "深度", lidar: "光達", odom: "里程計", battery: "電池",
+  pose: "SLAM 位姿", tier1: "Tier-1", gate: "安全閘門", cmd_vel: "底盤指令",
+  extent: "障礙物範圍", decision: "避障判斷" };
+const FRESH = 2.0;
+const fresh = (t) => t && t.age !== null && t.age < FRESH;
+let S = null, linkOk = false, radarRange = 8;
+
+// ------------------------------------------------------------ 輪詢
+async function poll() {
+  try {
+    const r = await fetch("/api/state", { cache: "no-store" });
+    S = await r.json();
+    if (!linkOk) { reloadStreams(); }
+    linkOk = true;
+    render();
+  } catch (e) {
+    linkOk = false;
+    $("link").innerHTML = '<span class="dot bad"></span>與車斷線（tunnel 或後台沒在跑）';
+    showLinkLost();
+  } finally {
+    setTimeout(poll, 200);
+  }
+}
+const streamFresh = { fisheye: null, depth: null };
+function reloadStreams() {
+  for (const k of ["fisheye", "depth"]) $(k).src = "/stream/" + k + "?t=" + Date.now();
+  if (bevMode !== "map") $("bev").src = "/stream/bev?t=" + Date.now();
+}
+
+function chip(label, value, cls) {
+  return `<div class="chip ${cls || ""}"><b>${label}</b><span>${value}</span></div>`;
+}
+const fmt = (x, d = 2) => (x === null || x === undefined ? "—" : Number(x).toFixed(d));
+
+function slamClass(s) {
+  if (!s) return "";
+  if (/fail|error|lost|disconnect/i.test(s)) return "bad";
+  return "";
+}
+
+function render() {
+  const t = S.topics;
+  $("link").innerHTML = '<span class="dot ok"></span>已連線　' + new Date(S.t * 1000).toLocaleTimeString();
+
+  // 狀態欄
+  const pose = t.pose, gate = S.gate || "";
+  const tele = S.teleop;
+  const cmd = S.cmdVel;
+  const chips = [];
+  chips.push(chip("電池", S.battery == null ? "—" : fmt(S.battery, 1) + " V", fresh(t.battery) ? "" : "warn"));
+  chips.push(chip("速度", S.odom ? `${fmt(S.odom.v)} m/s ${fmt(S.odom.w)} rad/s` : "—", fresh(t.odom) ? "" : "warn"));
+  chips.push(chip("底盤指令", cmd ? `${fmt(cmd.lin)} / ${fmt(cmd.ang)}` : "靜默", ""));
+  const slamSys = S.slam.system || "—";
+  chips.push(chip("SLAM", slamSys, slamClass(slamSys) || (fresh(pose) && pose.hz > 5 ? "ok" : "warn")));
+  chips.push(chip("位姿", fresh(pose) ? fmt(pose.hz, 1) + " Hz" : "沒有資料", fresh(pose) ? "ok" : "bad"));
+  chips.push(chip("重定位", S.slam.reloc || "—", ""));
+  chips.push(chip("閘門", fresh(t.gate) ? gate.slice(0, 40) : "沒在跑",
+    !fresh(t.gate) ? "" : /STOP/.test(gate) ? "bad" : /SLOW|CREEP/.test(gate) ? "warn" : "ok"));
+  chips.push(chip("遙控", tele.armed ? "啟用 → " + tele.topic : "未啟用", tele.armed ? "warn" : ""));
+  const h = S.host || {};
+  chips.push(chip("Jetson", `${fmt(h.temp_c, 0)}°C  load ${fmt(h.load1, 1)}  mem ${fmt(h.mem_pct, 0)}%`,
+    h.temp_c > 80 ? "bad" : h.temp_c > 70 ? "warn" : ""));
+  const svc = S.services || {};
+  const down = Object.keys(svc).filter((k) => svc[k] !== "active");
+  chips.push(chip("gbm 服務", down.length ? down.join(" ") + " 異常" : "全部正常", down.length ? "bad" : "ok"));
+  $("bar").innerHTML = chips.join("");
+
+  // 影像
+  for (const [k, view] of [["fisheye", "fisheyeView"], ["depth", "depthView"]]) {
+    const f = fresh(t[k]);
+    $(view).classList.toggle("stale", !f);
+    $(k + "Meta").textContent = f ? `${fmt(t[k].hz, 1)} Hz` : "—";
+    if (f && streamFresh[k] === false) $(k).src = "/stream/" + k + "?t=" + Date.now();
+    streamFresh[k] = f;
+  }
+  $("radarView").classList.toggle("stale", !S.lidar);
+  $("lidarMeta").textContent = fresh(t.lidar) ? `${fmt(t.lidar.hz, 1)} Hz` : "—";
+  drawRadar();
+  renderBev();
+  renderTeleop();
+  renderSystem();
+}
+
+// ------------------------------------------------------------ 雷達
+function rangeColor(r, max) {
+  const k = Math.min(1, r / max);
+  const hue = 10 + k * 190;            // 近 = 紅、遠 = 藍
+  return `hsl(${hue}, 90%, 60%)`;
+}
+function drawRadar() {
+  const c = $("radar"), g = c.getContext("2d"), W = c.width, cx = W / 2, cy = W / 2;
+  const ppm = (W / 2 - 18) / radarRange;
+  g.fillStyle = "#07090b"; g.fillRect(0, 0, W, W);
+  g.strokeStyle = "#1f2a33"; g.lineWidth = 1;
+  g.font = "13px ui-monospace, monospace"; g.fillStyle = "#5b6670";
+  const step = radarRange <= 4 ? 1 : radarRange <= 8 ? 2 : 5;
+  for (let r = step; r <= radarRange + 1e-6; r += step) {
+    g.beginPath(); g.arc(cx, cy, r * ppm, 0, Math.PI * 2); g.stroke();
+    g.fillText(r + " m", cx + 4, cy - r * ppm + 14);
+  }
+  for (let a = 0; a < 360; a += 30) {
+    const rad = a * Math.PI / 180;
+    g.beginPath(); g.moveTo(cx, cy);
+    g.lineTo(cx - Math.sin(rad) * radarRange * ppm, cy - Math.cos(rad) * radarRange * ppm); g.stroke();
+  }
+  g.fillStyle = "#8a96a1"; g.font = "15px sans-serif"; g.textAlign = "center";
+  g.fillText("前", cx, 16); g.fillText("後", cx, W - 4);
+  g.textAlign = "left"; g.fillText("左", 4, cy - 4); g.textAlign = "right"; g.fillText("右", W - 4, cy - 4);
+  g.textAlign = "left";
+  // 車身
+  g.strokeStyle = "#dde3e8"; g.lineWidth = 2;
+  g.strokeRect(cx - 0.325 * ppm, cy - 0.45 * ppm, 0.65 * ppm, 0.9 * ppm);
+  g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx, cy - 0.7 * ppm); g.stroke();
+  if (!S.lidar) { $("nearest").textContent = "—"; return; }
+  let best = null;
+  const dot = Math.max(2, Math.round(W / 260));
+  for (const [x, y] of S.lidar) {
+    const r = Math.hypot(x, y);
+    if (!best || r < best[0]) best = [r, x, y];
+    if (r > radarRange) continue;
+    g.fillStyle = rangeColor(r, radarRange);
+    g.fillRect(cx - y * ppm - dot / 2, cy - x * ppm - dot / 2, dot, dot);
+  }
+  if (best) {
+    const bearing = Math.atan2(best[2], best[1]) * 180 / Math.PI;
+    const side = Math.abs(bearing) < 10 ? "正前方" : Math.abs(bearing) > 170 ? "正後方"
+      : (bearing > 0 ? "左 " : "右 ") + Math.abs(bearing).toFixed(0) + "°";
+    $("nearest").textContent = `${best[0].toFixed(2)} m　${side}`;
+  }
+}
+
+// ------------------------------------------------------------ 決策畫面 / 地圖
+let bevLoaded = false;
+let bevMode = localStorage.getItem("gbm.bevMode") || "bev";
+$("bev").addEventListener("load", () => { bevLoaded = true; $("bevView").classList.remove("stale"); });
+function setBevMode(m) {
+  bevMode = m;
+  localStorage.setItem("gbm.bevMode", m);
+  document.querySelectorAll("#bevMode button").forEach((b) => b.classList.toggle("on", b.dataset.m === m));
+  const map = m === "map";
+  $("bevView").classList.toggle("mapmode", map);
+  $("mapTools").classList.toggle("on", map);
+  $("bevTitle").textContent = map ? "車輛俯視圖（地圖）" : "車輛俯視圖（避障決策畫面）";
+  // 地圖模式下關掉決策畫面的串流，車上就不必一直畫它
+  if (map) { $("bev").removeAttribute("src"); bevLoaded = false; if (!SITE) loadSite(); }
+  else $("bev").src = "/stream/bev?t=" + Date.now();
+  if (S) renderBev();
+}
+document.querySelectorAll("#bevMode button").forEach((b) => b.onclick = () => setBevMode(b.dataset.m));
+
+function renderBev() {
+  if (bevMode === "map") { drawMap(); return; }
+  const avoid = S.bev && S.bev.mode === "avoid";
+  $("bevMeta").textContent = avoid ? "避障中：straight_bypass 的即時決策" : "即時監看：沒有在跑避障";
+  $("bevNote").textContent = avoid
+    ? "畫面直接來自 straight_bypass（和 pc_view.sh 收到的是同一份）。"
+    : "沒有在跑避障，後台用即時話題（光達、Tier-1、安全閘門、避障判斷）畫同一張畫面。跑 straight_bypass 時會自動切換。";
+  if (!bevLoaded) $("bevView").classList.add("stale");
+}
+
+// ---- 地圖
+let SITE = null, gridImg = null, gridSeq = -1, gridLoading = false;
+const FOLLOW_K = 18;            // 跟隨車：約 40 m 寬的視野
+const MV = { follow: true, cx: 0, cy: 0, k: 4, fitted: false, followZoomed: false };
+async function loadSite() {
+  try {
+    SITE = await (await fetch("/api/map/site")).json();
+    const sel = $("legSel");
+    for (const leg of Object.keys(SITE.transforms)) {
+      const o = document.createElement("option"); o.value = leg; o.textContent = leg.replace("_", " → ");
+      sel.appendChild(o);
+    }
+    sel.value = localStorage.getItem("gbm.mapLeg") || "auto";
+    if (S) drawMap();
+  } catch (e) { SITE = null; }
+}
+$("legSel").onchange = () => { localStorage.setItem("gbm.mapLeg", $("legSel").value); drawMap(); };
+document.querySelectorAll("#mapView button").forEach((b) => b.onclick = () => {
+  MV.follow = b.dataset.v === "follow";
+  if (!MV.follow) { fitAll(); MV.followZoomed = false; }
+  else { MV.k = Math.max(MV.k, FOLLOW_K); MV.followZoomed = true; }
+  syncViewButtons(); drawMap();
+});
+function syncViewButtons() {
+  document.querySelectorAll("#mapView button").forEach((x) =>
+    x.classList.toggle("on", (x.dataset.v === "follow") === MV.follow));
+}
+
+const tfOf = (leg) => SITE && SITE.transforms[leg];
+function toSite(tf, x, y) {
+  const c = Math.cos(tf.rot), s = Math.sin(tf.rot);
+  return [c * x - s * y + tf.tx, s * x + c * y + tf.ty];
+}
+function baseToNative(pose, bx, by) {
+  const c = Math.cos(pose[2]), s = Math.sin(pose[2]);
+  return [pose[0] + c * bx - s * by, pose[1] + s * bx + c * by];
+}
+function distToPolyline(pts, x, y) {
+  let best = Infinity;
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const [ax, ay] = pts[i], [bx, by] = pts[i + 1];
+    const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy || 1e-9;
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l2));
+    best = Math.min(best, Math.hypot(ax + t * dx - x, ay + t * dy - y));
+  }
+  return best;
+}
+// 每段地圖各有座標系：用目前位姿逐段試轉，看落在哪一段自己的路線上最近
+function pickLeg(pose) {
+  const chosen = $("legSel").value;
+  if (chosen !== "auto") return { leg: chosen, auto: false, d: pose && SITE.legs[chosen]
+    ? distToPolyline(SITE.legs[chosen], ...toSite(tfOf(chosen), pose[0], pose[1])) : null };
+  if (!pose) return { leg: null, auto: true, d: null };
+  let best = null;
+  for (const [leg, pts] of Object.entries(SITE.legs)) {
+    const d = distToPolyline(pts, ...toSite(tfOf(leg), pose[0], pose[1]));
+    if (!best || d < best.d) best = { leg, auto: true, d };
+  }
+  return best && best.d < 8 ? best : { leg: null, auto: true, d: best ? best.d : null };
+}
+function siteBounds() {
+  const xs = [], ys = [];
+  for (const p of SITE.spine) { xs.push(p[0]); ys.push(p[1]); }
+  for (const p of Object.values(SITE.stations)) { xs.push(p[0]); ys.push(p[1]); }
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+}
+function fitAll() {
+  const c = $("mapc"), [x0, y0, x1, y1] = siteBounds();
+  MV.cx = (x0 + x1) / 2; MV.cy = (y0 + y1) / 2;
+  MV.k = 0.9 * Math.min(c.width / (x1 - x0 + 1), c.height / (y1 - y0 + 1));
+  MV.fitted = true;
+}
+function refreshGrid() {
+  const g = S.map && S.map.grid;
+  if (!g || g.seq === gridSeq || gridLoading) return;
+  gridLoading = true;
+  const im = new Image();
+  im.onload = () => { gridImg = im; gridSeq = g.seq; gridLoading = false; drawMap(); };
+  im.onerror = () => { gridLoading = false; };
+  im.src = "/api/map/grid?seq=" + g.seq;
+}
+
+function drawMap() {
+  const c = $("mapc"), g = c.getContext("2d"), W = c.width, H = c.height;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.fillStyle = "#0a0d10"; g.fillRect(0, 0, W, H);
+  if (!SITE || !S) { $("bevMeta").textContent = "載入路線圖…"; return; }
+  if (SITE.error) { g.fillStyle = "#e6a23c"; g.font = "16px sans-serif"; g.fillText(SITE.error, 16, 30); return; }
+  refreshGrid();
+  const m = S.map || {}, pose = m.pose;
+  const pick = pickLeg(pose);
+  const tf = pick.leg ? tfOf(pick.leg) : null;
+  const carSite = pose && tf ? toSite(tf, pose[0], pose[1]) : null;
+  if (!MV.fitted) fitAll();
+  if (MV.follow && carSite) {
+    if (!MV.followZoomed) { MV.k = FOLLOW_K; MV.followZoomed = true; }
+    MV.cx = carSite[0]; MV.cy = carSite[1];
+  }
+  const k = MV.k, X = (x) => W / 2 + (x - MV.cx) * k, Y = (y) => H / 2 - (y - MV.cy) * k;
+  const poly = (pts, color, width, dash) => {
+    if (!pts || pts.length < 2) return;
+    g.strokeStyle = color; g.lineWidth = width; g.setLineDash(dash || []); g.beginPath();
+    pts.forEach(([x, y], i) => (i ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y))));
+    g.stroke(); g.setLineDash([]);
+  };
+
+  // 1. 車上目前載入的 SLAM 地圖（轉進整合座標）
+  const grid = m.grid;
+  if (gridImg && grid && tf) {
+    const [l, b, r, t] = grid.extent;
+    const su = (r - l) / gridImg.width, sv = (t - b) / gridImg.height;
+    const cr = Math.cos(tf.rot), sr = Math.sin(tf.rot);
+    const [X0, Y0] = toSite(tf, l, t);
+    g.save();
+    g.imageSmoothingEnabled = k * su < 1;
+    g.setTransform(k * cr * su, -k * sr * su, k * sr * sv, k * cr * sv, X(X0), Y(Y0));
+    g.drawImage(gridImg, 0, 0);
+    g.restore();
+  }
+  // 2. 路線：道路中心線、八段、目前這一段
+  poly(SITE.spine, "#2c3946", Math.max(6, 3.2 * k), null);
+  for (const [leg, pts] of Object.entries(SITE.legs)) if (leg !== pick.leg) poly(pts, "#4b5b69", 1.5, [6, 6]);
+  if (pick.leg && SITE.legs[pick.leg]) poly(SITE.legs[pick.leg], "#f08a4b", 2.5, null);
+  // 3. 站點
+  g.font = "bold 15px sans-serif";
+  for (const [name, [x, y]] of Object.entries(SITE.stations)) {
+    g.fillStyle = "#4aa3df"; g.beginPath(); g.arc(X(x), Y(y), 7, 0, Math.PI * 2); g.fill();
+    g.fillStyle = "#dde3e8"; g.fillText(name, X(x) + 10, Y(y) - 8);
+  }
+  // 4. 車：軌跡、光達、預測路徑、Tier-1、車身
+  if (pose && tf) {
+    const S2 = (bx, by) => toSite(tf, ...baseToNative(pose, bx, by));
+    poly((m.trail || []).map(([x, y]) => toSite(tf, x, y)), "#6f8fb0", 2.5, null);
+    if (S.lidar) {
+      g.fillStyle = "#7fd3ff";
+      const dot = Math.max(2, Math.min(4, k * 0.08));
+      for (const [bx, by] of S.lidar) { const [x, y] = S2(bx, by); g.fillRect(X(x) - dot / 2, Y(y) - dot / 2, dot, dot); }
+    }
+    const tele = S.teleop, cmd = S.cmdVel;
+    let lin = 0, ang = 0;
+    if (tele.armed) { lin = tele.lin; ang = tele.ang; } else if (cmd) { lin = cmd.lin; ang = cmd.ang; } else if (S.odom) { lin = S.odom.v; ang = S.odom.w; }
+    if (Math.abs(lin) > 0.02) {
+      const arc = []; let x = 0, y = 0, th = 0; const sgn = lin >= 0 ? 1 : -1;
+      const dist = Math.max(Math.abs(lin) * 2.5, 1.5), n = 30, ds = dist / n;
+      for (let i = 0; i <= n; i++) { arc.push(S2(x, y)); th += (ang / Math.abs(lin)) * ds; x += sgn * Math.cos(th) * ds; y += sgn * Math.sin(th) * ds; }
+      poly(arc, "#f08a4b", 3, null);
+    }
+    const t1 = S.tier1;
+    if (t1 && t1.valid && t1.dist < 8) {
+      const [x, y] = S2(t1.dist + CAM_FWD, -t1.lat);
+      g.strokeStyle = "#e5534b"; g.lineWidth = 3; g.strokeRect(X(x) - 7, Y(y) - 7, 14, 14);
+    }
+    const body = [[0.45, 0.325], [0.45, -0.325], [-0.45, -0.325], [-0.45, 0.325]].map(([bx, by]) => S2(bx, by));
+    g.fillStyle = "#dde3e8"; g.strokeStyle = "#0a0d10"; g.lineWidth = 2; g.beginPath();
+    body.forEach(([x, y], i) => (i ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y)))); g.closePath(); g.fill(); g.stroke();
+    // 車頭方向（地圖縮很小時車身只剩一點，箭頭固定 22 px）
+    const [hx, hy] = S2(0, 0), dir = pose[2] + tf.rot;
+    g.strokeStyle = "#f08a4b"; g.lineWidth = 3; g.beginPath(); g.moveTo(X(hx), Y(hy));
+    g.lineTo(X(hx) + 22 * Math.cos(dir), Y(hy) - 22 * Math.sin(dir)); g.stroke();
+    g.fillStyle = "#f08a4b"; g.beginPath(); g.arc(X(hx), Y(hy), 5, 0, Math.PI * 2); g.fill();
+  }
+  // 5. 比例尺
+  const nice = [1, 2, 5, 10, 20, 50, 100, 200];
+  const len = nice.find((v) => v * k > 70) || 200;
+  g.strokeStyle = "#dde3e8"; g.lineWidth = 2; g.beginPath(); g.moveTo(16, H - 20); g.lineTo(16 + len * k, H - 20); g.stroke();
+  g.fillStyle = "#dde3e8"; g.font = "13px ui-monospace, monospace"; g.fillText(len + " m", 16, H - 28);
+  // 6. 說明列
+  let msg;
+  if (!pose) msg = "沒有 SLAM 位姿（" + (S.slam.system || "Aurora 沒回報") + "）：只顯示路線圖";
+  else if (!pick.leg) msg = "有位姿，但對不上任何一段路線（離最近一段 " + (pick.d == null ? "?" : pick.d.toFixed(1)) + " m）：請手動選地圖段";
+  else msg = (pick.auto ? "自動判斷：" : "手動指定：") + pick.leg.replace("_", " → ") +
+    (pick.d == null ? "" : "，離路線 " + pick.d.toFixed(1) + " m");
+  $("bevMeta").textContent = msg;
+  const gtxt = !grid ? "車上沒有送出 SLAM 地圖（/map），底圖只有路線" : !tf ? "SLAM 地圖已收到，但不知道是哪一段，暫不疊上"
+    : `SLAM 地圖 ${grid.info.w}×${grid.info.h}（${grid.info.res} m/格）已疊上`;
+  $("bevNote").textContent = "校園整合路線圖（橘 = 目前這一段）。" + gtxt + "。";
+}
+const CAM_FWD = 0.15;
+
+// 縮放與平移
+(() => {
+  const c = $("mapc"); let drag = null;
+  const scale = (e) => c.width / c.getBoundingClientRect().width;
+  c.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const f = Math.exp(-e.deltaY * 0.0015), r = c.getBoundingClientRect(), sc = scale();
+    const px = (e.clientX - r.left) * sc, py = (e.clientY - r.top) * sc;
+    const wx = MV.cx + (px - c.width / 2) / MV.k, wy = MV.cy - (py - c.height / 2) / MV.k;
+    MV.k = Math.max(0.3, Math.min(200, MV.k * f));
+    if (!MV.follow) { MV.cx = wx - (px - c.width / 2) / MV.k; MV.cy = wy + (py - c.height / 2) / MV.k; }
+    drawMap();
+  }, { passive: false });
+  c.addEventListener("pointerdown", (e) => { drag = [e.clientX, e.clientY]; c.setPointerCapture(e.pointerId); c.classList.add("drag"); });
+  c.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const sc = scale();
+    MV.cx -= (e.clientX - drag[0]) * sc / MV.k; MV.cy += (e.clientY - drag[1]) * sc / MV.k;
+    drag = [e.clientX, e.clientY]; MV.follow = false; syncViewButtons(); drawMap();
+  });
+  const end = () => { drag = null; c.classList.remove("drag"); };
+  c.addEventListener("pointerup", end); c.addEventListener("pointercancel", end);
+})();
+
+// ------------------------------------------------------------ 遙控
+const PAD = [["⬉", 1, 1], ["⬆", 1, 0], ["⬈", 1, -1], ["⟲", 0, 1], ["■", 0, 0], ["⟳", 0, -1],
+  ["⬋", -1, -1], ["⬇", -1, 0], ["⬊", -1, 1]];
+const KEYS = { w: [1, 0], arrowup: [1, 0], s: [-1, 0], arrowdown: [-1, 0], a: [0, 1], arrowleft: [0, 1],
+  d: [0, -1], arrowright: [0, -1], q: [1, 1], e: [1, -1], z: [-1, -1], c: [-1, 1] };
+const held = new Set();
+let padDir = null, armed = false, sliderInit = false, hb = null;
+
+function dir() {
+  if (padDir) return padDir;
+  let vx = 0, wz = 0;
+  for (const k of held) { vx += KEYS[k][0]; wz += KEYS[k][1]; }
+  return [Math.max(-1, Math.min(1, vx)), Math.max(-1, Math.min(1, wz))];
+}
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body || {}) });
+  return r.json();
+}
+function setArmed(on, tele) {
+  armed = on;
+  $("arm").classList.toggle("on", on);
+  $("arm").textContent = on ? "遙控已啟用（按此停用）" : "啟用遙控";
+  $("pad").classList.toggle("disabled", !on);
+  if (tele) {
+    $("tmsg").textContent = tele.message;
+    $("tmsg").classList.toggle("bad", /拒絕|自動停用|緊急/.test(tele.message));
+  }
+  if (on && !hb) hb = setInterval(heartbeat, 150);
+  if (!on && hb) { clearInterval(hb); hb = null; clearInputs(); }
+}
+async function heartbeat() {
+  const [vx, wz] = dir();
+  try {
+    const r = await post("/api/teleop", { vx, wz, v: +$("v").value, w: +$("w").value });
+    if (!r.ok) setArmed(false, r.teleop);
+  } catch (e) { /* 斷線：伺服器端 watchdog 會停車 */ }
+}
+function clearInputs() {
+  held.clear(); padDir = null;
+  document.querySelectorAll(".pad button.down").forEach((b) => b.classList.remove("down"));
+}
+function renderTeleop() {
+  const t = S.teleop;
+  $("arm").disabled = false;
+  if (!sliderInit) {
+    $("v").min = t.minV; $("v").max = t.maxV; $("v").value = t.defaultV;
+    $("w").min = t.minW; $("w").max = t.maxW; $("w").value = t.defaultW;
+    sliderInit = true;
+  }
+  $("vOut").textContent = (+$("v").value).toFixed(2) + " m/s";
+  $("wOut").textContent = (+$("w").value).toFixed(2) + " r/s";
+  if (t.armed !== armed) setArmed(t.armed, t);
+  else { $("tmsg").textContent = t.message; $("tmsg").classList.toggle("bad", /拒絕|自動停用|緊急/.test(t.message)); }
+  $("teleTopic").textContent = t.topic || "—";
+  $("tlive").textContent = `輸出 v ${fmt(t.lin)} m/s　w ${fmt(t.ang)} rad/s　（上限 ${fmt(t.maxV)} m/s）`;
+}
+function buildPad() {
+  for (const [sym, vx, wz] of PAD) {
+    const b = document.createElement("button");
+    b.textContent = sym; b.type = "button";
+    const down = (e) => { e.preventDefault(); if (!armed) return; b.setPointerCapture?.(e.pointerId);
+      padDir = [vx, wz]; b.classList.add("down"); };
+    const up = () => { padDir = null; b.classList.remove("down"); };
+    b.addEventListener("pointerdown", down);
+    b.addEventListener("pointerup", up); b.addEventListener("pointercancel", up);
+    b.addEventListener("lostpointercapture", up);
+    $("pad").appendChild(b);
+  }
+}
+const LINK_LOST = "連不到車上的後台：請確認 pc_admin.sh 還開著（tunnel 斷了就重跑），車上 0.6 秒沒收到訊號會自動停車。";
+function showLinkLost() {
+  if (armed) setArmed(false);
+  $("arm").disabled = true;
+  $("tmsg").textContent = LINK_LOST;
+  $("tmsg").classList.add("bad");
+}
+$("arm").onclick = async () => {
+  try {
+    const r = await post("/api/arm", { arm: !armed });
+    setArmed(r.teleop.armed, r.teleop);
+  } catch (e) { showLinkLost(); }
+};
+$("estop").onclick = async () => {
+  clearInputs();
+  try { const r = await post("/api/estop"); setArmed(false, r.teleop); } catch (e) { showLinkLost(); }
+};
+document.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT" && e.target.type !== "range") return;
+  const k = e.key.toLowerCase();
+  if (k === " ") { e.preventDefault(); clearInputs(); return; }
+  if (!armed || !(k in KEYS)) return;
+  e.preventDefault(); held.add(k);
+});
+document.addEventListener("keyup", (e) => held.delete(e.key.toLowerCase()));
+window.addEventListener("blur", clearInputs);
+document.addEventListener("visibilitychange", () => { if (document.hidden) clearInputs(); });
+["v", "w"].forEach((id) => $(id).addEventListener("input", () => { if (S) renderTeleop(); }));
+
+// ------------------------------------------------------------ 系統狀態
+function renderSystem() {
+  const rows = [];
+  for (const [k, t] of Object.entries(S.topics)) {
+    const f = fresh(t), cls = f ? "ok" : t.age === null ? "" : "bad";
+    rows.push(`<tr><td><span class="dot ${cls}"></span>${TOPIC_LABEL[k] || k}</td><td><code>${t.name}</code></td>` +
+      `<td class="num">${f ? fmt(t.hz, 1) : "—"}</td><td class="num">${t.age === null ? "從未" : fmt(t.age, 1) + " s"}</td></tr>`);
+  }
+  $("topics").innerHTML = rows.join("");
+  $("procs").innerHTML = Object.entries(S.procs || {}).map(([k, on]) =>
+    `<div><span class="dot ${on ? "ok" : ""}"></span>${k}</div>`).join("");
+  $("services").innerHTML = Object.entries(S.services || {}).map(([k, st]) =>
+    `<div><span class="dot ${st === "active" ? "ok" : "bad"}"></span>${k} <code>${st}</code></div>`).join("");
+  const pubs = S.cmdVelPublishers || [];
+  $("misc").innerHTML = [
+    `<div>光達安裝角 <code>${S.laserTf.yawDeg}° (${S.laserTf.source})</code></div>`,
+    `<div>SLAM 狀態 <code>${S.slam.state || "—"}</code></div>`,
+    `<div style="grid-column: span 2">/cmd_vel 的其他 publisher <code>${pubs.length ? pubs.join(", ") : "無"}</code></div>`,
+    `<div style="grid-column: span 2">Tier-1 <code>${(S.tier1Debug || "沒在跑").slice(0, 90)}</code></div>`,
+  ].join("");
+  const h = S.host || {};
+  $("hostMeta").textContent = `${h.cpus || "?"} 核`;
+}
+
+document.querySelectorAll("#radarRange button").forEach((b) => b.onclick = () => {
+  radarRange = +b.dataset.r;
+  document.querySelectorAll("#radarRange button").forEach((x) => x.classList.toggle("on", x === b));
+  if (S) drawRadar();
+});
+buildPad();
+setBevMode(bevMode);
+reloadStreams();
+poll();
+</script>
+</body>
+</html>

@@ -187,6 +187,10 @@ def _arc(kappa, length, step=0.05, back=False):
 # =============================================================================
 def _phase_words(sn):
     """(label, sub-label, colour) for the current manoeuvre."""
+    live = sn.get("live")
+    if live:                                   # admin dashboard, no driver running
+        return live["title"], live.get("sub", ""), {
+            "amber": C_AMBER, "red": C_RED, "grey": C_GREY}.get(live.get("tone"), C_PLAN)
     esc = sn.get("esc") or ""
     st = sn.get("state", "idle")
     off = sn.get("off", 0.0)
@@ -452,10 +456,17 @@ def render(sn, W=960, H=1040, trail=None):
     if sub:
         text(dr, (212, 84), _clip(sub, max(8, room // 20)), 20, (190, 195, 202))
     est = sn.get("estop")
-    dr.rectangle([W - 150, 22, W - 26, 66], fill=(198, 40, 40) if est else (43, 92, 171))
-    text(dr, (W - 136, 24), "E-STOP" if est else "AUTO", 26, (255, 255, 255), True)
-    text(dr, (W - 150, 76), "空白鍵 出發/停止", 16, (170, 176, 184))
-    text(dr, (W - 150, 98), "q 結束", 16, (170, 176, 184))
+    live = sn.get("live")
+    if live:
+        dr.rectangle([W - 150, 22, W - 26, 66], fill=(60, 66, 76))
+        text(dr, (W - 128, 24), "LIVE", 26, (255, 255, 255), True)
+        text(dr, (W - 150, 76), "後台即時監看", 16, (170, 176, 184))
+        text(dr, (W - 150, 98), "沒有在跑避障", 16, (170, 176, 184))
+    else:
+        dr.rectangle([W - 150, 22, W - 26, 66], fill=(198, 40, 40) if est else (43, 92, 171))
+        text(dr, (W - 136, 24), "E-STOP" if est else "AUTO", 26, (255, 255, 255), True)
+        text(dr, (W - 150, 76), "空白鍵 出發/停止", 16, (170, 176, 184))
+        text(dr, (W - 150, 98), "q 結束", 16, (170, 176, 184))
     paste(im, 0, 0)
 
     # right info column
@@ -494,18 +505,21 @@ def render(sn, W=960, H=1040, trail=None):
     # compact info panel, bottom-left just above the bottom bar
     rows[3] = ("偏離路線", "%+.2f m→%+.2f" % (sn.get("lat", 0.0), sn.get("want", 0.0)),
                rows[3][2])
+    if live:                       # no route: route offset / heading mean nothing here
+        rows = rows[:3] + [(k, v_, (220, 220, 220)) for k, v_ in live.get("rows", [])]
     pw, rh = 236, 24
-    ph = 8 + len(rows) * rh + 26
+    ph = 8 + len(rows) * rh + (0 if live else 26)
     im, dr = pane(pw, ph)
     for i, (k, val, c) in enumerate(rows):
         yy = 6 + i * rh
         text(dr, (10, yy + 2), k, 13, (150, 156, 164))
         text(dr, (76, yy), _clip(val, 17), 15, _rgb(c), True)
     yy = 8 + len(rows) * rh
-    frac = max(0.0, min(1.0, s_car / max(L, 1e-6)))
-    dr.rectangle([10, yy + 2, pw - 80, yy + 8], fill=(60, 64, 72))
-    dr.rectangle([10, yy + 2, 10 + int((pw - 90) * frac), yy + 8], fill=(62, 150, 255))
-    text(dr, (pw - 72, yy - 3), "%.1f/%.0f m" % (s_car, L), 13, (170, 176, 184))
+    if not live:
+        frac = max(0.0, min(1.0, s_car / max(L, 1e-6)))
+        dr.rectangle([10, yy + 2, pw - 80, yy + 8], fill=(60, 64, 72))
+        dr.rectangle([10, yy + 2, 10 + int((pw - 90) * frac), yy + 8], fill=(62, 150, 255))
+        text(dr, (pw - 72, yy - 3), "%.1f/%.0f m" % (s_car, L), 13, (170, 176, 184))
     paste(im, 10, H - hh - ph - 10)
     return img
 
