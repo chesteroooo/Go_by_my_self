@@ -465,11 +465,12 @@ const MV = { follow: true, cx: 0, cy: 0, k: 4, fitted: false, followZoomed: fals
 async function loadSite() {
   try {
     SITE = await (await fetch("/api/map/site")).json();
-    const sel = $("legSel");
+    const sel = $("legSel"), want = localStorage.getItem("gbm.mapLeg") || "auto";
     for (const leg of Object.keys(SITE.transforms)) {
-      const o = document.createElement("option"); o.value = leg; o.textContent = leg.replace("_", " → "); sel.appendChild(o);
+      const o = document.createElement("option"); o.value = leg;
+      o.textContent = (SITE.labels && SITE.labels[leg]) || leg.replace("_", " → "); sel.appendChild(o);
     }
-    sel.value = localStorage.getItem("gbm.mapLeg") || "auto";
+    sel.value = SITE.transforms[want] ? want : "auto";
   } catch (e) { SITE = null; setTimeout(loadSite, 3000); }
 }
 $("legSel").onchange = () => { localStorage.setItem("gbm.mapLeg", $("legSel").value); drawMap(); };
@@ -482,6 +483,8 @@ function syncViewButtons() {
   document.querySelectorAll("#mapView button").forEach((x) => x.classList.toggle("on", (x.dataset.v === "follow") === MV.follow));
 }
 const tfOf = (leg) => SITE && SITE.transforms[leg];
+// 校園八段共用整合座標；其他場地（花創…）每段一張圖、各自座標系，只能單獨畫
+const isCampus = (leg) => !leg || !SITE.legSite || SITE.legSite[leg] === "campus";
 function toSite(tf, x, y) { const c = Math.cos(tf.rot), s = Math.sin(tf.rot); return [c * x - s * y + tf.tx, s * x + c * y + tf.ty]; }
 function baseToNative(p, bx, by) { const c = Math.cos(p[2]), s = Math.sin(p[2]); return [p[0] + c * bx - s * by, p[1] + s * bx + c * by]; }
 function distToPolyline(pts, x, y) {
@@ -506,9 +509,12 @@ function pickLeg(pose) {
   }
   return best && best.d < 8 ? best : { leg: null, auto: true, d: best ? best.d : null };
 }
-function fitAll() {
+let fitLeg = null;
+function fitAll(leg) {
+  if (leg !== undefined) fitLeg = leg;
   const r = $("mapc").getBoundingClientRect(), xs = [], ys = [];
-  for (const p of SITE.spine.concat(Object.values(SITE.stations))) { xs.push(p[0]); ys.push(p[1]); }
+  const pts = isCampus(fitLeg) ? SITE.spine.concat(Object.values(SITE.stations)) : SITE.legs[fitLeg];
+  for (const p of pts) { xs.push(p[0]); ys.push(p[1]); }
   const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
   MV.cx = (x0 + x1) / 2; MV.cy = (y0 + y1) / 2;
   MV.k = 0.8 * Math.min(r.width / (x1 - x0 + 1), r.height / (y1 - y0 + 1));
@@ -541,7 +547,7 @@ function drawMap() {
   const m = S.map || {}, pose = m.pose, pick = pickLeg(pose);
   const tf = pick.leg ? tfOf(pick.leg) : null;
   const carSite = pose && tf ? toSite(tf, pose[0], pose[1]) : null;
-  if (!MV.fitted) fitAll();
+  if (!MV.fitted || isCampus(pick.leg) !== isCampus(fitLeg)) fitAll(pick.leg);
   if (MV.follow && carSite) {
     if (!MV.followZoomed) { MV.k = FOLLOW_K; MV.followZoomed = true; }
     MV.cx = carSite[0]; MV.cy = carSite[1];
@@ -567,9 +573,15 @@ function drawMap() {
   }
   // 道路：外框＋路面（像導航地圖），其他路段淡虛線，目前這段 Tesla 藍
   const road = Math.max(7, 3.2 * k);
-  stroke(SITE.spine, "#2b2d33", road + 4);
-  stroke(SITE.spine, "#3a3d45", road);
-  for (const [leg, pts] of Object.entries(SITE.legs)) if (leg !== pick.leg) stroke(pts, "rgba(255,255,255,0.14)", 1.5, [4, 7]);
+  const campus = isCampus(pick.leg);
+  if (campus) {
+    stroke(SITE.spine, "#2b2d33", road + 4);
+    stroke(SITE.spine, "#3a3d45", road);
+    for (const [leg, pts] of Object.entries(SITE.legs)) if (leg !== pick.leg && isCampus(leg)) stroke(pts, "rgba(255,255,255,0.14)", 1.5, [4, 7]);
+  } else {
+    stroke(SITE.legs[pick.leg], "#2b2d33", road + 4);
+    stroke(SITE.legs[pick.leg], "#3a3d45", road);
+  }
   if (pick.leg && SITE.legs[pick.leg]) {
     g.save(); g.shadowColor = "rgba(62,106,225,0.8)"; g.shadowBlur = 12;
     stroke(SITE.legs[pick.leg], "#3e6ae1", Math.max(4, Math.min(road * 0.45, 10)));
@@ -577,7 +589,8 @@ function drawMap() {
   }
   // 站點
   g.font = "600 13px " + FONT();
-  for (const [name, [x, y]] of Object.entries(SITE.stations)) {
+  const stations = campus ? SITE.stations : ((SITE.legStations || {})[pick.leg] || {});
+  for (const [name, [x, y]] of Object.entries(stations)) {
     const px = X(x), py = Y(y);
     g.fillStyle = "#eceef0"; g.beginPath(); g.arc(px, py, 7, 0, Math.PI * 2); g.fill();
     g.fillStyle = "#17181b"; g.beginPath(); g.arc(px, py, 3, 0, Math.PI * 2); g.fill();

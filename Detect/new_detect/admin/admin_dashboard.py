@@ -72,7 +72,14 @@ CAM_FWD_M = 0.15              # Aurora 在 base_link 前方 0.15 m（robot_pose 
 MAP_EVERY_S = 5.0             # OccupancyGrid 最多每 5 秒處理一次
 MAP_MAX_PX = 4096             # 底圖邊長上限，超過就縮小
 POSE_TRAIL_STEP_M = 0.2
-SITE_DIR = os.path.join(os.path.dirname(HERE), "route", "routes_site")
+ROUTE_DIR = os.path.join(os.path.dirname(HERE), "route")
+SITE_DIR = os.path.join(ROUTE_DIR, "routes_site")
+LEGS_JSON = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))),
+                         "robot_integration", "legs.json")
+# 校園以外的路段（花創展場…）：legs.json 有登錄、plan 也已經產生的才畫。
+# 它們沒有整合座標 —— 每段一張圖、各在自己的 SLAM 座標系，所以一次只畫目前那段。
+OTHER_SITES = {"HC_": "花創"}
+STATION_LABELS = {"MAIN": "大門", "SIDE": "側門"}
 
 # base_footprint -> laser，啟動時從 TF 讀；讀不到用這組（與 aurora_viewer 相同的實測值）
 LASER_TF = {"x": -0.05, "yaw": math.pi, "source": "fallback"}
@@ -316,6 +323,35 @@ def load_site():
                 site["legs"][leg] = csv_xy(f, 2)
     except Exception as e:
         site["error"] = "讀不到整合路線圖（%s）：%s" % (SITE_DIR, e)
+    site["legSite"] = {leg: "campus" for leg in site["legs"]}
+    site["labels"] = {leg: leg.replace("_", " → ") for leg in site["legs"]}
+    site["legStations"] = {}
+    try:
+        legs = json.load(open(LEGS_JSON, encoding="utf-8")).get("legs") or {}
+    except Exception:
+        legs = {}
+    for leg, entry in sorted(legs.items()):
+        prefix = next((p for p in OTHER_SITES if leg.startswith(p)), None)
+        plan = os.path.join(ROUTE_DIR, entry.get("plan") or "")
+        if prefix is None or not entry.get("plan") or not os.path.exists(plan):
+            continue
+        try:
+            site["legs"][leg] = csv_xy(plan, 1)
+            site["transforms"][leg] = {"rot": 0.0, "tx": 0.0, "ty": 0.0, "fitMedian": None}
+            site["legSite"][leg] = prefix
+            a, b = leg[len(prefix):].split("_")[-2:]
+            names = [STATION_LABELS.get(a, a), STATION_LABELS.get(b, b)]
+            site["labels"][leg] = "%s %s → %s" % (OTHER_SITES[prefix], names[0], names[1])
+            st = os.path.join(os.path.dirname(plan), "stations.yaml")
+            pts = site["legs"][leg]
+            stations = {names[0]: pts[0], names[1]: pts[-1]}
+            if os.path.exists(st):
+                raw = (yaml.safe_load(open(st, encoding="utf-8")) or {}).get("stations") or {}
+                for key, c in raw.items():
+                    stations[STATION_LABELS.get(key, key)] = [float(c["x"]), float(c["y"])]
+            site["legStations"][leg] = stations
+        except Exception as e:
+            rospy.logwarn("讀不到 %s 的路線 %s：%s" % (leg, plan, e))
     return site
 
 
@@ -796,7 +832,8 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path.startswith("/api/state"):
             self._json(state_json())
         elif self.path.startswith("/api/map/site"):
-            self._json(SITE)
+            # 每次重讀：新登錄的路段（register_leg 之後）不用重啟後台就看得到
+            self._json(load_site())
         elif self.path.startswith("/api/map/grid"):
             with LOCK:
                 png = S["grid_png"]
