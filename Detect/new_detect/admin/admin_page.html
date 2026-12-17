@@ -6,278 +6,201 @@
 <title>GBM · 車輛後台</title>
 <style>
   :root {
-    --bg: #0b0c0e; --map: #17181b; --panel: #141518; --card: rgba(24, 25, 29, 0.78);
+    --bg: #0b0c0e; --map: #17181b; --panel: #121316; --cell: #1a1b1f;
     --line: rgba(255, 255, 255, 0.07); --line-2: rgba(255, 255, 255, 0.12);
-    --text: #eceef0; --muted: #9aa0a6; --faint: #5f656c;
-    --blue: #3e6ae1; --blue-2: #6e8ff0; --red: #e82127; --green: #31c48d; --amber: #f5a524;
-    --radius: 18px; --shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+    --text: #eceef0; --muted: #9aa0a6; --faint: #6b7178;
+    --blue: #3e6ae1; --red: #e82127; --green: #31c48d; --amber: #f5a524;
     --sans: "Inter", "SF Pro Display", "Segoe UI", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
     --mono: "SF Mono", "Cascadia Mono", ui-monospace, Consolas, monospace;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
-    font: 14px/1.4 var(--sans); -webkit-font-smoothing: antialiased; overflow: hidden; }
-  button { font-family: inherit; }
+    font: 13px/1.35 var(--sans); -webkit-font-smoothing: antialiased; overflow: hidden; }
+  button, select { font-family: inherit; }
   .num { font-variant-numeric: tabular-nums; }
+  code { font: 11px var(--mono); }
 
-  .shell { display: grid; grid-template-columns: 440px 1fr; height: 100vh; }
+  /* 整頁：上面一整塊狀態，下面三欄畫面。狀態永遠完整在一個地方，不被切開。 */
+  .app { display: grid; grid-template-rows: auto auto 1fr; height: 100vh; }
 
-  /* ───────────── 左欄：駕駛資訊 ───────────── */
-  .left { display: flex; flex-direction: column; gap: 14px; padding: 18px 18px 16px;
-    background: var(--panel); border-right: 1px solid var(--line); min-height: 0; overflow-y: auto; }
-  .topline { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 13px; }
-  .topline .clock { color: var(--text); font-weight: 500; }
-  .topline .right { margin-left: auto; display: flex; align-items: center; gap: 12px; }
-  .ico { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.8;
-    stroke-linecap: round; stroke-linejoin: round; vertical-align: -4px; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); display: inline-block; }
-  .dot.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
-  .dot.bad { background: var(--red); box-shadow: 0 0 8px var(--red); }
-  .dot.warn { background: var(--amber); }
+  /* ───────────── 異常橫幅 ───────────── */
+  .alerts { display: none; }
+  .alerts.on { display: flex; align-items: center; gap: 14px; padding: 10px 18px; background: var(--red); color: #fff;
+    font-size: 15px; font-weight: 600; animation: pulse 1.6s ease-in-out infinite; }
+  .alerts small { font-weight: 400; opacity: .85; font-size: 12px; }
+  @keyframes pulse { 50% { background: #b8151a; } }
 
-  .drive { display: flex; align-items: flex-end; justify-content: space-between; padding: 4px 2px 0; }
-  .gears { display: flex; gap: 14px; font-size: 20px; font-weight: 600; color: var(--faint); letter-spacing: .02em; }
-  .gears span.on { color: var(--text); }
-  .speed { text-align: right; line-height: 1; }
-  .speed b { display: block; font-size: 76px; font-weight: 300; letter-spacing: -0.03em; }
-  .speed small { color: var(--muted); font-size: 14px; letter-spacing: .08em; }
-  .subdrive { display: flex; justify-content: space-between; color: var(--muted); font-size: 13px; padding: 0 2px; }
-  .subdrive .warn { color: var(--amber); }
+  /* ───────────── 狀態總表 ───────────── */
+  .status { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)) 150px; gap: 1px; background: var(--line);
+    border-bottom: 1px solid var(--line-2); }
+  .grp { background: var(--panel); padding: 8px 12px 9px; min-width: 0; }
+  .grp h2 { margin: 0 0 5px; font-size: 11px; font-weight: 600; color: var(--faint); letter-spacing: .1em; }
+  .row { display: flex; align-items: baseline; gap: 8px; padding: 1.5px 0; min-width: 0; }
+  .row .k { color: var(--muted); flex-shrink: 0; }
+  .row .v { margin-left: auto; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    text-align: right; font-variant-numeric: tabular-nums; }
+  .row.ok .v { color: var(--green); } .row.warn .v { color: var(--amber); } .row.bad .v { color: var(--red); }
+  .row.big .v { font-size: 18px; font-weight: 600; color: var(--text); }
+  .dots { display: flex; flex-wrap: wrap; gap: 4px 10px; justify-content: flex-end; margin-left: auto; }
+  .dots span { white-space: nowrap; color: var(--muted); font-size: 12px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); display: inline-block; margin-right: 4px;
+    vertical-align: 1px; }
+  .dot.ok { background: var(--green); } .dot.bad { background: var(--red); } .dot.warn { background: var(--amber); }
+  .stopcell { background: var(--panel); display: flex; flex-direction: column; gap: 6px; padding: 8px; }
+  .estop { flex: 1; border: 0; border-radius: 10px; background: var(--red); color: #fff; font-size: 15px; font-weight: 700;
+    letter-spacing: .1em; cursor: pointer; }
+  .estop:active { transform: scale(.98); }
+  .stopcell .clock { text-align: center; color: var(--muted); font-size: 12px; }
 
-  .bevwrap { position: relative; border-radius: var(--radius); overflow: hidden; background: #0f1114;
-    aspect-ratio: 720 / 800; flex-shrink: 0; box-shadow: var(--shadow); }
-  .bevwrap img { width: 100%; height: 100%; display: block; object-fit: cover; }
-  .badge { position: absolute; left: 12px; bottom: 12px; padding: 5px 11px; border-radius: 999px;
-    font-size: 12px; font-weight: 600; background: rgba(0, 0, 0, 0.55); backdrop-filter: blur(8px); color: var(--muted); }
-  .badge.avoid { background: rgba(62, 106, 225, 0.85); color: #fff; }
+  /* ───────────── 三欄畫面 ───────────── */
+  .panes { display: grid; grid-template-columns: minmax(300px, 30%) 1fr 330px; gap: 1px; background: var(--line); min-height: 0; }
+  .pane { background: var(--panel); min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; }
+  .pane > h3 { margin: 0; padding: 8px 12px; font-size: 12px; font-weight: 600; color: var(--muted); display: flex;
+    align-items: center; gap: 8px; border-bottom: 1px solid var(--line); }
+  .pane > h3 .meta { margin-left: auto; font-weight: 400; color: var(--faint); min-width: 0;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pane > h3 { white-space: nowrap; }
+  .mapnote { position: absolute; left: 10px; top: 10px; right: 54px; padding: 5px 10px; border-radius: 7px;
+    background: rgba(18, 19, 22, 0.85); color: var(--muted); font-size: 12px; pointer-events: none; }
+  .bev { flex: 1; min-height: 0; background: #0f1114; }
+  .bev img { width: 100%; height: 100%; object-fit: contain; display: block; }
 
-  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .tile { padding: 10px 12px; border-radius: 14px; background: #1b1c20; min-width: 0; }
-  .tile .k { font-size: 11px; color: var(--faint); letter-spacing: .06em; }
-  .tile .v { margin-top: 2px; font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .tile.ok .v { color: var(--green); } .tile.warn .v { color: var(--amber); } .tile.bad .v { color: var(--red); }
-  .tile.bad { background: rgba(232, 33, 39, 0.12); }
-
-  /* ───────────── 右側：地圖 ───────────── */
-  .mapwrap { position: relative; background: var(--map); min-width: 0; overflow: hidden; }
+  .mapwrap { flex: 1; position: relative; background: var(--map); overflow: hidden; }
   #mapc { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
   #mapc.drag { cursor: grabbing; }
-
-  .glass { background: var(--card); backdrop-filter: blur(16px) saturate(1.2); -webkit-backdrop-filter: blur(16px);
-    border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
-  .maptop { position: absolute; top: 16px; left: 16px; right: 16px; display: flex; gap: 10px; align-items: center;
-    pointer-events: none; }
-  .maptop > * { pointer-events: auto; }
-  .pill { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px; font-size: 13px; }
-  .pill select { background: transparent; color: var(--text); border: 0; font: 600 13px var(--sans); outline: none; }
-  .pill select option { background: #1b1c20; }
-  .maptop .status { color: var(--muted); max-width: 46%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
-  .seg { display: inline-flex; padding: 3px; border-radius: 999px; background: rgba(255, 255, 255, 0.06); }
-  .seg button { border: 0; background: transparent; color: var(--muted); padding: 5px 12px; border-radius: 999px;
-    font-size: 12px; font-weight: 600; cursor: pointer; }
+  .maptools { display: flex; gap: 6px; align-items: center; }
+  .maptools select { background: var(--cell); color: var(--text); border: 1px solid var(--line-2); border-radius: 6px;
+    font-size: 12px; padding: 2px 4px; }
+  .seg { display: inline-flex; padding: 2px; border-radius: 7px; background: var(--cell); }
+  .seg button { border: 0; background: transparent; color: var(--muted); padding: 3px 9px; border-radius: 5px;
+    font-size: 12px; cursor: pointer; white-space: nowrap; }
   .seg button.on { background: rgba(255, 255, 255, 0.14); color: var(--text); }
-  .zoom { position: absolute; right: 16px; top: 74px; display: flex; flex-direction: column; overflow: hidden; }
-  .zoom button { width: 40px; height: 40px; border: 0; background: transparent; color: var(--text); font-size: 20px; cursor: pointer; }
+  .zoom { position: absolute; right: 10px; top: 10px; display: flex; flex-direction: column; border-radius: 8px; overflow: hidden;
+    background: rgba(26, 27, 31, 0.9); border: 1px solid var(--line-2); }
+  .zoom button { width: 32px; height: 32px; border: 0; background: transparent; color: var(--text); font-size: 17px; cursor: pointer; }
   .zoom button + button { border-top: 1px solid var(--line); }
 
-  /* 浮動卡片 */
-  .card { position: absolute; display: none; flex-direction: column; overflow: hidden; }
-  .card.open { display: flex; }
-  .card header { display: flex; align-items: center; gap: 10px; padding: 12px 14px 10px; }
-  .card header h3 { margin: 0; font-size: 14px; font-weight: 600; }
-  .card header .meta { margin-left: auto; color: var(--muted); font-size: 12px; }
-  .card header .x { border: 0; background: rgba(255, 255, 255, 0.08); color: var(--muted); width: 26px; height: 26px;
-    border-radius: 50%; cursor: pointer; font-size: 14px; }
-  .card .cbody { padding: 0 14px 14px; position: relative; }
-  #camCard { left: 16px; top: 74px; width: min(480px, 42%); }
-  /* 右側卡片疊成一欄，永不互相蓋住；太高就整欄捲動 */
-  .stack { position: absolute; right: 68px; top: 74px; bottom: 96px; width: 320px; display: flex; flex-direction: column;
-    gap: 12px; overflow-y: auto; pointer-events: none; scrollbar-width: none; }
-  .stack::-webkit-scrollbar { display: none; }
-  .stack .card { position: relative; flex-shrink: 0; pointer-events: auto; }
-  #teleCard { order: -1; }   /* 遙控最重要，放最上面 */
-  #sysCard { left: 16px; bottom: 96px; width: min(520px, 46%); max-height: calc(100% - 190px); }
-  #sysCard .cbody { overflow-y: auto; }
-
-  .media { position: relative; border-radius: 12px; overflow: hidden; background: #000; aspect-ratio: 4 / 3; }
+  .side { overflow-y: auto; }
+  .media { position: relative; background: #000; aspect-ratio: 4 / 3; flex-shrink: 0; }
   .media.wide { aspect-ratio: 416 / 224; }
-  .media img, .media canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .media img { width: 100%; height: 100%; object-fit: contain; display: block; }
   .nosig { position: absolute; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center;
-    gap: 6px; padding: 16px; text-align: center; color: var(--muted); font-size: 13px; background: rgba(10, 11, 13, 0.92); }
-  .nosig b { color: var(--text); font-size: 14px; font-weight: 600; }
-  .nosig code { font: 12px var(--mono); color: var(--text); background: rgba(255, 255, 255, 0.08); padding: 2px 7px; border-radius: 6px; }
+    gap: 5px; padding: 12px; text-align: center; color: var(--muted); font-size: 12px; background: rgba(10, 11, 13, 0.92); }
+  .nosig b { color: var(--text); font-size: 13px; }
+  .nosig code { color: var(--text); background: rgba(255, 255, 255, 0.08); padding: 1px 6px; border-radius: 5px; }
   .stale .nosig { display: flex; }
-  .legend { display: flex; align-items: center; gap: 8px; margin-top: 8px; font: 11px var(--mono); color: var(--muted); }
-  .legend .ramp { flex: 1; height: 6px; border-radius: 3px;
+  .legend { display: flex; align-items: center; gap: 8px; padding: 6px 12px 0; font: 11px var(--mono); color: var(--muted); }
+  .legend .ramp { flex: 1; height: 5px; border-radius: 3px;
     background: linear-gradient(90deg, #b00000, #ff5000, #ffd000, #40ff90, #00a0ff, #0000a0); }
-  .hint { margin-top: 8px; font-size: 12px; color: var(--muted); }
 
-  /* 遙控 */
-  .arm { width: 100%; padding: 12px; border: 0; border-radius: 14px; background: rgba(255, 255, 255, 0.08); color: var(--text);
-    font-size: 14px; font-weight: 600; cursor: pointer; transition: background .15s; }
+  .tele { padding: 10px 12px 12px; }
+  .arm { width: 100%; padding: 9px; border: 0; border-radius: 9px; background: rgba(255, 255, 255, 0.08); color: var(--text);
+    font-size: 13px; font-weight: 600; cursor: pointer; }
   .arm.on { background: var(--blue); color: #fff; }
   .arm:disabled { opacity: .4; cursor: not-allowed; }
-  .tmsg { min-height: 34px; margin: 8px 2px; font-size: 12px; color: var(--muted); }
+  .tmsg { min-height: 30px; margin: 6px 1px; font-size: 12px; color: var(--muted); }
   .tmsg.bad { color: #ff6b6f; }
-  .pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; user-select: none; touch-action: none; }
-  .pad button { aspect-ratio: 1.3; border: 0; border-radius: 14px; background: rgba(255, 255, 255, 0.07); color: var(--text);
-    font-size: 20px; cursor: pointer; transition: background .08s, transform .08s; }
-  .pad button.down { background: var(--blue); transform: scale(0.96); }
+  .pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; user-select: none; touch-action: none; }
+  .pad button { height: 40px; border: 0; border-radius: 9px; background: rgba(255, 255, 255, 0.07); color: var(--text);
+    font-size: 17px; cursor: pointer; }
+  .pad button.down { background: var(--blue); }
   .pad.disabled button { opacity: .3; cursor: not-allowed; }
-  .slider { display: grid; grid-template-columns: 52px 1fr 70px; align-items: center; gap: 10px; margin-top: 12px;
+  .slider { display: grid; grid-template-columns: 46px 1fr 66px; align-items: center; gap: 8px; margin-top: 8px;
     font-size: 12px; color: var(--muted); }
-  .slider output { text-align: right; color: var(--text); font-family: var(--mono); font-size: 12px; }
+  .slider output { text-align: right; color: var(--text); font: 12px var(--mono); }
   input[type=range] { width: 100%; accent-color: var(--blue); }
-  .tlive { margin-top: 10px; font: 12px var(--mono); color: var(--muted); }
-  .keys { margin-top: 6px; font-size: 11px; color: var(--faint); }
-
-  /* 系統 */
-  table { width: 100%; border-collapse: collapse; font-size: 12px; }
-  th { text-align: left; font-weight: 500; color: var(--faint); padding: 4px; }
-  td { padding: 6px 4px; border-top: 1px solid var(--line); }
-  td.n { text-align: right; font-family: var(--mono); }
-  td code, .grid2 code { font: 11px var(--mono); color: var(--muted); }
-  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; font-size: 12px; }
-  h4 { margin: 14px 0 6px; font-size: 11px; font-weight: 600; color: var(--faint); letter-spacing: .08em; }
-
-  /* dock */
-  .dock { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; align-items: center;
-    gap: 6px; padding: 8px; border-radius: 22px; }
-  .dock button.app { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 66px; padding: 8px 0 6px;
-    border: 0; border-radius: 14px; background: transparent; color: var(--muted); font-size: 11px; cursor: pointer; }
-  .dock button.app .ico { width: 22px; height: 22px; }
-  .dock button.app.on { background: rgba(255, 255, 255, 0.1); color: var(--text); }
-  .dock .sep { width: 1px; height: 36px; background: var(--line-2); margin: 0 4px; }
-  .estop { height: 52px; padding: 0 20px; border: 0; border-radius: 14px; background: var(--red); color: #fff;
-    font-size: 14px; font-weight: 700; letter-spacing: .08em; cursor: pointer; box-shadow: 0 0 24px rgba(232, 33, 39, 0.35); }
+  .tlive { margin-top: 6px; font: 11px var(--mono); color: var(--muted); }
+  .keys { margin-top: 4px; font-size: 11px; color: var(--faint); }
 
   .offline { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; z-index: 20;
-    background: rgba(5, 6, 8, 0.6); backdrop-filter: blur(3px); }
+    background: rgba(5, 6, 8, 0.7); }
   .offline.on { display: flex; }
-  .offline div { padding: 18px 24px; max-width: 420px; text-align: center; }
+  .offline div { padding: 18px 24px; max-width: 420px; text-align: center; background: var(--panel); border: 1px solid var(--line-2);
+    border-radius: 12px; }
   .offline b { display: block; font-size: 16px; margin-bottom: 6px; }
   .offline span { color: var(--muted); font-size: 13px; }
 
-  @media (max-width: 1100px) {
+  /* 矮螢幕（筆電 768）：相機縮小、遙控按鈕變扁，整欄不用捲 */
+  @media (max-height: 860px) {
+    .side .media { aspect-ratio: auto; height: 30vh; }
+    .pad button { height: 30px; font-size: 15px; }
+    .tmsg { min-height: 0; }
+    .keys { display: none; }
+  }
+  @media (max-width: 1150px) {
+    .status { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .stopcell { grid-column: span 1; flex-direction: row; }
+    .panes { grid-template-columns: minmax(260px, 30%) 1fr 300px; }
+  }
+  @media (max-width: 980px) {
     html, body { overflow: auto; }
-    .shell { grid-template-columns: 1fr; height: auto; }
-    .left { border-right: 0; }
-    .mapwrap { height: 92vh; }
-    #camCard, #sysCard { width: calc(100% - 32px); }
-    .stack { top: auto; max-height: calc(100% - 190px); }
+    .app { height: auto; }
+    .status { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .panes { grid-template-columns: 1fr; }
+    .pane { min-height: 60vh; }
   }
 </style>
 </head>
 <body>
-<svg width="0" height="0" style="position:absolute">
-  <symbol id="i-cam" viewBox="0 0 24 24"><path d="M3 7h3l2-3h8l2 3h3v13H3z"/><circle cx="12" cy="13" r="4"/></symbol>
-  <symbol id="i-radar" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12l6-6"/></symbol>
-  <symbol id="i-wheel" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/><path d="M3.5 10h6M14.5 10h6M12 14.5V21"/></symbol>
-  <symbol id="i-sys" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h8M8 17h5"/></symbol>
-  <symbol id="i-batt" viewBox="0 0 24 24"><rect x="2" y="7" width="18" height="10" rx="2"/><path d="M22 10v4"/></symbol>
-  <symbol id="i-temp" viewBox="0 0 24 24"><path d="M10 14V5a2 2 0 1 1 4 0v9a4 4 0 1 1-4 0z"/></symbol>
-</svg>
+<div class="app">
+  <div class="alerts" id="alerts"></div>
 
-<div class="shell">
-  <aside class="left">
-    <div class="topline">
-      <span class="clock num" id="clock">--:--</span>
-      <span id="linkTxt"><span class="dot"></span> 連線中…</span>
-      <span class="right">
-        <span title="Jetson 溫度"><svg class="ico"><use href="#i-temp"/></svg> <span class="num" id="temp">—</span></span>
-        <span title="電池電壓"><svg class="ico"><use href="#i-batt"/></svg> <span class="num" id="batt">—</span></span>
-      </span>
+  <section class="status" id="status">
+    <div class="grp"><h2>行駛</h2><div id="gDrive"></div></div>
+    <div class="grp"><h2>定位</h2><div id="gLoc"></div></div>
+    <div class="grp"><h2>感測器</h2><div id="gSense"></div></div>
+    <div class="grp"><h2>避障</h2><div id="gAvoid"></div></div>
+    <div class="grp"><h2>系統</h2><div id="gSys"></div></div>
+    <div class="stopcell">
+      <button class="estop" id="estop">緊急停止</button>
+      <div class="clock"><span id="linkTxt"><span class="dot"></span>連線中…</span> · <span class="num" id="clock">--:--</span></div>
+    </div>
+  </section>
+
+  <section class="panes">
+    <div class="pane">
+      <h3>避障決策 <span class="meta" id="bevMeta">—</span></h3>
+      <div class="bev"><img id="bev" alt="避障決策畫面"></div>
     </div>
 
-    <div class="drive">
-      <div class="gears" id="gears"><span data-g="P">P</span><span data-g="R">R</span><span data-g="N">N</span><span data-g="D">D</span></div>
-      <div class="speed"><b class="num" id="spd">0.00</b><small>M/S</small></div>
-    </div>
-    <div class="subdrive"><span id="turn">角速度 —</span><span id="driveSrc">—</span></div>
-
-    <div class="bevwrap">
-      <img id="bev" alt="避障決策畫面">
-    </div>
-
-    <div class="tiles" id="tiles"></div>
-  </aside>
-
-  <main class="mapwrap" id="mapwrap">
-    <canvas id="mapc"></canvas>
-
-    <div class="maptop">
-      <div class="glass pill">地圖段
-        <select id="legSel"><option value="auto">自動判斷</option></select></div>
-      <div class="glass pill"><span class="seg" id="mapView"><button data-v="follow" class="on">跟隨車</button><button data-v="all">全圖</button></span></div>
-      <div class="glass pill status" id="mapStatus">載入路線圖…</div>
-    </div>
-    <div class="glass zoom"><button id="zin" title="放大">＋</button><button id="zout" title="縮小">－</button></div>
-
-    <section class="glass card" id="camCard">
-      <header><h3>相機</h3>
-        <span class="seg" id="camTab"><button data-c="fisheye" class="on">魚眼</button><button data-c="depth">深度</button></span>
-        <span class="meta num" id="camMeta">—</span><button class="x" data-close="camCard">✕</button></header>
-      <div class="cbody">
-        <div class="media" id="camView">
-          <img id="cam" alt="Aurora 影像">
-          <div class="nosig" id="camNosig"></div>
-        </div>
-        <div class="legend" id="depthLegend" style="display:none"><span>0.3 m</span><div class="ramp"></div><span>6 m</span></div>
-        <div class="hint" id="camHint"></div>
+    <div class="pane">
+      <h3>地圖
+        <span class="maptools">
+          <select id="legSel"><option value="auto">自動判斷路段</option></select>
+          <span class="seg" id="mapView"><button data-v="follow" class="on">跟隨車</button><button data-v="all">全圖</button></span>
+        </span>
+      </h3>
+      <div class="mapwrap" id="mapwrap">
+        <canvas id="mapc"></canvas>
+        <div class="mapnote" id="mapStatus">載入路線圖…</div>
+        <div class="zoom"><button id="zin" title="放大">＋</button><button id="zout" title="縮小">－</button></div>
       </div>
-    </section>
+    </div>
 
-    <div class="stack">
-    <section class="glass card" id="radarCard">
-      <header><h3>雷達</h3>
-        <span class="seg" id="radarRange"><button data-r="4">4</button><button data-r="8" class="on">8</button><button data-r="15">15 m</button></span>
-        <button class="x" data-close="radarCard">✕</button></header>
-      <div class="cbody">
-        <div class="media" id="radarView" style="aspect-ratio:1">
-          <canvas id="radar"></canvas>
-          <div class="nosig"><b>沒有光達資料</b><span>需要 <code>avoid/lidar_fixed.sh</code></span><span>並確認光達 USB 有接上</span></div>
-        </div>
-        <div class="hint">最近點 <b class="num" id="nearest">—</b></div>
+    <div class="pane side">
+      <h3>相機 <span class="seg" id="camTab"><button data-c="fisheye" class="on">魚眼</button><button data-c="depth">深度</button></span>
+        <span class="meta num" id="camMeta">—</span></h3>
+      <div class="media" id="camView">
+        <img id="cam" alt="Aurora 影像">
+        <div class="nosig" id="camNosig"></div>
       </div>
-    </section>
+      <div class="legend" id="depthLegend" style="display:none"><span>0.3 m</span><div class="ramp"></div><span>6 m</span></div>
 
-    <section class="glass card" id="teleCard">
-      <header><h3>遙控</h3><span class="meta" id="teleTopic">—</span><button class="x" data-close="teleCard">✕</button></header>
-      <div class="cbody">
+      <h3 style="border-top: 1px solid var(--line); margin-top: 8px">遙控 <span class="meta" id="teleTopic">—</span></h3>
+      <div class="tele">
         <button class="arm" id="arm">啟用遙控</button>
         <div class="tmsg" id="tmsg">未啟用</div>
         <div class="pad disabled" id="pad"></div>
         <div class="slider"><label for="v">線速度</label><input type="range" id="v" step="0.05"><output id="vOut"></output></div>
         <div class="slider"><label for="w">角速度</label><input type="range" id="w" step="0.05"><output id="wOut"></output></div>
         <div class="tlive" id="tlive">輸出 —</div>
-        <div class="keys">W/S 前後・A/D 原地轉・Q/E 前進弧線・Z/C 後退弧線・空白鍵停。放開就停，切到別的視窗也會停。</div>
+        <div class="keys">W/S 前後・A/D 原地轉・Q/E 前進弧線・Z/C 後退弧線・空白鍵停。放開就停。</div>
       </div>
-    </section>
     </div>
-
-    <section class="glass card" id="sysCard">
-      <header><h3>系統</h3><span class="meta" id="hostMeta">—</span><button class="x" data-close="sysCard">✕</button></header>
-      <div class="cbody">
-        <table><thead><tr><th>資料來源</th><th>話題</th><th style="text-align:right">Hz</th><th style="text-align:right">延遲</th></tr></thead>
-          <tbody id="topics"></tbody></table>
-        <h4>程式</h4><div class="grid2" id="procs"></div>
-        <h4>服務</h4><div class="grid2" id="services"></div>
-        <h4>其他</h4><div class="grid2" id="misc"></div>
-      </div>
-    </section>
-
-    <nav class="glass dock">
-      <button class="app" data-card="camCard"><svg class="ico"><use href="#i-cam"/></svg>相機</button>
-      <button class="app" data-card="radarCard"><svg class="ico"><use href="#i-radar"/></svg>雷達</button>
-      <button class="app" data-card="teleCard"><svg class="ico"><use href="#i-wheel"/></svg>遙控</button>
-      <button class="app" data-card="sysCard"><svg class="ico"><use href="#i-sys"/></svg>系統</button>
-      <span class="sep"></span>
-      <button class="estop" id="estop">緊急停止</button>
-    </nav>
-  </main>
+  </section>
 </div>
 
-<div class="offline" id="offline"><div class="glass"><b>與車斷線</b>
+<div class="offline" id="offline"><div><b>與車斷線</b>
   <span>連不到車上的後台：請確認 pc_admin.sh 還開著（tunnel 斷了就重跑）。車上 0.6 秒沒收到遙控訊號會自動停車。</span></div></div>
 
 <script>
@@ -290,7 +213,8 @@ const FRESH = 2.0;
 const fresh = (t) => t && t.age !== null && t.age < FRESH;
 const fmt = (x, d = 2) => (x === null || x === undefined ? "—" : Number(x).toFixed(d));
 const CAM_FWD = 0.15;
-let S = null, linkOk = false, radarRange = 8;
+let S = null, linkOk = false;
+const esc = (x) => String(x == null ? "" : x).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 // ============================================================ 輪詢
 async function poll() {
@@ -304,7 +228,7 @@ async function poll() {
   } catch (e) {
     linkOk = false;
     $("offline").classList.add("on");
-    $("linkTxt").innerHTML = '<span class="dot bad"></span> 斷線';
+    $("linkTxt").innerHTML = '<span class="dot bad"></span>斷線';
     showLinkLost();
   } finally {
     setTimeout(poll, 200);
@@ -312,67 +236,96 @@ async function poll() {
 }
 function reloadStreams() {
   $("bev").src = "/stream/bev?t=" + Date.now();
-  if (cardOpen("camCard")) $("cam").src = "/stream/" + camKind + "?t=" + Date.now();
+  $("cam").src = "/stream/" + camKind + "?t=" + Date.now();
 }
 function tickClock() { $("clock").textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); }
 setInterval(tickClock, 1000);
 
 function render() {
-  $("linkTxt").innerHTML = '<span class="dot ok"></span> 已連線';
-  renderDrive();
-  renderTiles();
+  $("linkTxt").innerHTML = '<span class="dot ok"></span>已連線';
+  renderAlerts();
+  renderStatus();
   renderCam();
-  if (cardOpen("radarCard")) drawRadar();
   renderTeleop();
-  if (cardOpen("sysCard")) renderSystem();
   drawMap();
 }
 
-// ============================================================ 左欄
-function renderDrive() {
-  const v = S.odom ? S.odom.v : 0, w = S.odom ? S.odom.w : 0;
-  $("spd").textContent = Math.abs(v).toFixed(2);
-  const gear = !S.odom ? "" : v > 0.02 ? "D" : v < -0.02 ? "R" : "P";
-  document.querySelectorAll("#gears span").forEach((x) => x.classList.toggle("on", x.dataset.g === gear));
-  $("turn").textContent = "角速度 " + fmt(w) + " rad/s";
-  const t = S.teleop;
-  $("driveSrc").textContent = t.armed ? "遙控中 → " + t.topic : S.cmdVel ? "底盤收到指令" : "待命";
-  $("driveSrc").className = t.armed ? "warn" : "";
-  $("batt").textContent = S.battery == null ? "—" : fmt(S.battery, 1) + " V";
-  const h = S.host || {};
-  $("temp").textContent = h.temp_c == null ? "—" : fmt(h.temp_c, 0) + "°C";
-}
-function tile(k, v, cls) { return `<div class="tile ${cls || ""}"><div class="k">${k}</div><div class="v">${v}</div></div>`; }
-function renderTiles() {
-  const t = S.topics, gate = S.gate || "", slam = S.slam.system || "—";
-  const svc = S.services || {}, down = Object.keys(svc).filter((k) => svc[k] !== "active");
-  const t1 = S.tier1;
-  $("tiles").innerHTML = [
-    tile("SLAM", slam, /fail|error|lost/i.test(slam) ? "bad" : fresh(t.pose) ? "ok" : "warn"),
-    tile("位姿", fresh(t.pose) ? fmt(t.pose.hz, 1) + " Hz" : "沒有資料", fresh(t.pose) ? "ok" : "bad"),
-    tile("安全閘門", fresh(t.gate) ? gate.split(/[:(]/)[0] : "沒在跑",
-      !fresh(t.gate) ? "" : /STOP/.test(gate) ? "bad" : /SLOW|CREEP/.test(gate) ? "warn" : "ok"),
-    tile("Tier-1", !t1 ? "沒在跑" : !t1.valid ? "看不到地面" : t1.stop ? "STOP " + fmt(t1.dist) + " m" : "前方 " + fmt(t1.dist) + " m",
-      !t1 ? "" : !t1.valid || t1.stop ? "bad" : "ok"),
-    tile("重定位", S.slam.reloc || "—", ""),
-    tile("gbm 服務", down.length ? down.join(" ") + " 異常" : "全部正常", down.length ? "bad" : "ok"),
-  ].join("");
+// ============================================================ 異常
+function renderAlerts() {
+  const list = S.alerts || [], el = $("alerts");
+  el.classList.toggle("on", list.length > 0);
+  el.innerHTML = list.map((a) => "⚠ " + esc(a.message) + " <small>" +
+    esc([a.legId, a.vehicleState, a.source].filter(Boolean).join(" · ")) + "</small>").join("　");
 }
 
-// ============================================================ 卡片 / dock
-const cardOpen = (id) => $(id).classList.contains("open");
-function setCard(id, open) {
-  $(id).classList.toggle("open", open);
-  document.querySelectorAll(`.dock button[data-card="${id}"]`).forEach((b) => b.classList.toggle("on", open));
-  const saved = JSON.parse(localStorage.getItem("gbm.cards") || "{}"); saved[id] = open;
-  localStorage.setItem("gbm.cards", JSON.stringify(saved));
-  // 相機卡關起來就斷掉串流，不白佔頻寬
-  if (id === "camCard") { if (open) $("cam").src = "/stream/" + camKind + "?t=" + Date.now(); else $("cam").removeAttribute("src"); }
-  if (id === "radarCard" && open && S) drawRadar();
-  if (id === "sysCard" && open && S) renderSystem();
+// ============================================================ 狀態總表
+const row = (k, v, cls) => `<div class="row ${cls || ""}"><span class="k">${k}</span><span class="v">${v}</span></div>`;
+const hz = (t) => (fresh(t) ? fmt(t.hz, 1) + " Hz" : t && t.age !== null ? "停了 " + fmt(t.age, 0) + " s" : "沒有資料");
+const hzCls = (t) => (fresh(t) ? "ok" : "bad");
+const optHz = (t) => (fresh(t) ? "ok" : "");          // 沒在跑也可以的（避障鏈只在自駕時開）
+function nearestLidar() {
+  if (!S.lidar || !S.lidar.length) return null;
+  let best = null;
+  for (const [x, y] of S.lidar) { const r = Math.hypot(x, y); if (!best || r < best[0]) best = [r, x, y]; }
+  const b = Math.atan2(best[2], best[1]) * 180 / Math.PI;
+  const side = Math.abs(b) < 10 ? "正前" : Math.abs(b) > 170 ? "正後" : (b > 0 ? "左" : "右") + Math.abs(b).toFixed(0) + "°";
+  return [best[0], side];
 }
-document.querySelectorAll(".dock button.app").forEach((b) => b.onclick = () => setCard(b.dataset.card, !cardOpen(b.dataset.card)));
-document.querySelectorAll("[data-close]").forEach((b) => b.onclick = () => setCard(b.dataset.close, false));
+function renderStatus() {
+  const t = S.topics, te = S.teleop, v = S.odom ? S.odom.v : 0, w = S.odom ? S.odom.w : 0;
+  const gear = !S.odom ? "—" : v > 0.02 ? "D 前進" : v < -0.02 ? "R 後退" : "P 停止";
+  const src = te.armed ? "遙控 → " + esc(te.topic) : S.cmdVel ? "自動（底盤有收到指令）" : "待命";
+  const st = S.autoStopS;
+  $("gDrive").innerHTML = [
+    row("速度", fmt(Math.abs(v)) + " m/s", "big"),
+    row("檔位 · 角速度", gear + " · " + fmt(w) + " rad/s"),
+    row("控制來源", src, te.armed ? "warn" : ""),
+    row("自動行駛中停車", st == null ? "—" : fmt(st, 0) + " s", st == null ? "" : st >= 30 ? "bad" : st >= 10 ? "warn" : ""),
+    row("底盤指令", hz(t.cmd_vel), optHz(t.cmd_vel)),
+  ].join("");
+
+  const slam = S.slam.system || "—", reloc = S.slam.reloc || "—";
+  $("gLoc").innerHTML = [
+    row("SLAM", esc(slam), /fail|error|lost/i.test(slam) ? "bad" : fresh(t.pose) ? "ok" : "warn"),
+    row("位姿", hz(t.pose), hzCls(t.pose)),
+    row("重定位", esc(reloc), /succe/i.test(reloc) ? "ok" : /fail/i.test(reloc) ? "bad" : ""),
+    row("Aurora 連線", esc(S.slam.state || "—"), S.slam.state === "connected" ? "ok" : "bad"),
+    row("地圖", S.map && S.map.grid ? "已載入" : "沒有", S.map && S.map.grid ? "ok" : "warn"),
+  ].join("");
+
+  const near = nearestLidar();
+  $("gSense").innerHTML = [
+    row("魚眼", hz(t.fisheye), hzCls(t.fisheye)),
+    row("深度", hz(t.depth), hzCls(t.depth)),
+    row("光達", hz(t.lidar), hzCls(t.lidar)),
+    row("光達最近", near ? fmt(near[0]) + " m · " + near[1] : "—", near && near[0] < 0.5 ? "warn" : ""),
+    row("里程計", hz(t.odom), hzCls(t.odom)),
+  ].join("");
+
+  const gate = S.gate || "", t1 = S.tier1;
+  $("gAvoid").innerHTML = [
+    row("安全閘門", fresh(t.gate) ? esc(gate.split(/[:(]/)[0]) : "沒在跑",
+      !fresh(t.gate) ? "" : /STOP/.test(gate) ? "bad" : /SLOW|CREEP/.test(gate) ? "warn" : "ok"),
+    row("Tier-1", !t1 ? "沒在跑" : !t1.valid ? "看不到地面" : t1.stop ? "STOP " + fmt(t1.dist) + " m" : "前方 " + fmt(t1.dist) + " m",
+      !t1 ? "" : !t1.valid || t1.stop ? "bad" : "ok"),
+    row("避障判斷", hz(t.decision), optHz(t.decision)),
+    row("障礙物範圍", hz(t.extent), optHz(t.extent)),
+    row("其他 /cmd_vel 來源", (S.cmdVelPublishers || []).length ? esc(S.cmdVelPublishers.join(", ")) : "無"),
+  ].join("");
+
+  const h = S.host || {}, svc = S.services || {}, procs = S.procs || {};
+  const missing = Object.keys(procs).filter((k) => !procs[k]);
+  const temp = h.temp_c;
+  $("gSys").innerHTML = [
+    row("電池", S.battery == null ? "—" : fmt(S.battery, 1) + " V", S.battery == null ? "bad" : ""),
+    row("Jetson", (temp == null ? "—" : fmt(temp, 0) + "°C") + " · load " + fmt(h.load1, 1) + " · mem " + fmt(h.mem_pct, 0) + "%",
+      temp >= 85 ? "bad" : temp >= 70 ? "warn" : ""),
+    `<div class="row"><span class="k">服務</span><span class="dots">` + Object.entries(svc).map(([k, x]) =>
+      `<span title="${esc(k)}: ${esc(x)}"><span class="dot ${x === "active" ? "ok" : "bad"}"></span>${esc(k.replace("gbm-", ""))}</span>`).join("") + "</span></div>",
+    row("程式", missing.length ? "沒在跑：" + esc(missing.join(" ")) : "全部在跑", missing.length ? "warn" : "ok"),
+  ].join("");
+  $("bevMeta").textContent = S.bev && S.bev.mode ? S.bev.mode : "—";
+}
 
 // ============================================================ 相機
 let camKind = localStorage.getItem("gbm.cam") || "fisheye", camWasFresh = null;
@@ -386,18 +339,18 @@ function setCam(kind) {
   camKind = kind; localStorage.setItem("gbm.cam", kind);
   document.querySelectorAll("#camTab button").forEach((b) => b.classList.toggle("on", b.dataset.c === kind));
   const info = CAM_INFO[kind];
-  $("camNosig").innerHTML = info.nosig; $("camHint").textContent = info.hint;
+  $("camNosig").innerHTML = info.nosig; $("camView").title = info.hint;
   $("camView").classList.toggle("wide", info.wide);
   $("depthLegend").style.display = kind === "depth" ? "flex" : "none";
   camWasFresh = null;
-  if (cardOpen("camCard")) $("cam").src = "/stream/" + kind + "?t=" + Date.now();
+  $("cam").src = "/stream/" + kind + "?t=" + Date.now();
 }
 document.querySelectorAll("#camTab button").forEach((b) => b.onclick = () => setCam(b.dataset.c));
 function renderCam() {
   const t = S.topics[camKind], f = fresh(t);
   $("camView").classList.toggle("stale", !f);
   $("camMeta").textContent = f ? fmt(t.hz, 1) + " Hz" : "—";
-  if (f && camWasFresh === false && cardOpen("camCard")) $("cam").src = "/stream/" + camKind + "?t=" + Date.now();
+  if (f && camWasFresh === false) $("cam").src = "/stream/" + camKind + "?t=" + Date.now();
   camWasFresh = f;
 }
 
@@ -413,50 +366,6 @@ function roundRect(g, x, y, w, h, r) {
   g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
 }
 const FONT = () => getComputedStyle(document.body).fontFamily;
-
-// ============================================================ 雷達
-function drawRadar() {
-  const c = $("radar"), { W, dpr } = sizeCanvas(c), g = c.getContext("2d");
-  g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const cx = W / 2, cy = W / 2, R = W / 2 - 10, ppm = R / radarRange;
-  const grd = g.createRadialGradient(cx, cy, 0, cx, cy, R);
-  grd.addColorStop(0, "#15171b"); grd.addColorStop(1, "#0b0c0e");
-  g.fillStyle = grd; g.fillRect(0, 0, W, W);
-  g.strokeStyle = "rgba(255,255,255,0.07)"; g.lineWidth = 1;
-  const step = radarRange <= 4 ? 1 : radarRange <= 8 ? 2 : 5;
-  g.font = "10px " + FONT(); g.fillStyle = "#5f656c";
-  for (let r = step; r <= radarRange + 1e-6; r += step) {
-    g.beginPath(); g.arc(cx, cy, r * ppm, 0, Math.PI * 2); g.stroke();
-    g.fillText(r + "m", cx + 3, cy - r * ppm + 11);
-  }
-  for (let a = 0; a < 360; a += 45) {
-    const t = a * Math.PI / 180; g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx - Math.sin(t) * R, cy - Math.cos(t) * R); g.stroke();
-  }
-  g.fillStyle = "#eceef0"; roundRect(g, cx - 0.325 * ppm, cy - 0.45 * ppm, 0.65 * ppm, 0.9 * ppm, 3); g.fill();
-  g.fillStyle = "#3e6ae1"; g.beginPath(); g.moveTo(cx, cy - 0.45 * ppm - 8); g.lineTo(cx - 5, cy - 0.45 * ppm - 1);
-  g.lineTo(cx + 5, cy - 0.45 * ppm - 1); g.fill();
-  $("radarView").classList.toggle("stale", !S.lidar);
-  if (!S.lidar) { $("nearest").textContent = "—"; return; }
-  let best = null;
-  for (const [x, y] of S.lidar) {
-    const r = Math.hypot(x, y);
-    if (!best || r < best[0]) best = [r, x, y];
-    if (r > radarRange) continue;
-    const k = Math.min(1, r / radarRange);
-    g.fillStyle = `hsl(${8 + k * 200}, 90%, ${62 - k * 10}%)`;
-    g.beginPath(); g.arc(cx - y * ppm, cy - x * ppm, 1.6, 0, Math.PI * 2); g.fill();
-  }
-  if (best) {
-    const b = Math.atan2(best[2], best[1]) * 180 / Math.PI;
-    const side = Math.abs(b) < 10 ? "正前方" : Math.abs(b) > 170 ? "正後方" : (b > 0 ? "左 " : "右 ") + Math.abs(b).toFixed(0) + "°";
-    $("nearest").textContent = `${best[0].toFixed(2)} m · ${side}`;
-  }
-}
-document.querySelectorAll("#radarRange button").forEach((b) => b.onclick = () => {
-  radarRange = +b.dataset.r;
-  document.querySelectorAll("#radarRange button").forEach((x) => x.classList.toggle("on", x === b));
-  if (S) drawRadar();
-});
 
 // ============================================================ 地圖
 let SITE = null, gridImg = null, gridSeq = -1, gridLoading = false;
@@ -749,33 +658,9 @@ window.addEventListener("blur", clearInputs);
 document.addEventListener("visibilitychange", () => { if (document.hidden) clearInputs(); });
 ["v", "w"].forEach((id) => $(id).addEventListener("input", () => { if (S) renderTeleop(); }));
 
-// ============================================================ 系統
-function renderSystem() {
-  const rows = [];
-  for (const [k, t] of Object.entries(S.topics)) {
-    const f = fresh(t), cls = f ? "ok" : t.age === null ? "" : "bad";
-    rows.push(`<tr><td><span class="dot ${cls}"></span> ${TOPIC_LABEL[k] || k}</td><td><code>${t.name}</code></td>` +
-      `<td class="n">${f ? fmt(t.hz, 1) : "—"}</td><td class="n">${t.age === null ? "從未" : fmt(t.age, 1) + " s"}</td></tr>`);
-  }
-  $("topics").innerHTML = rows.join("");
-  $("procs").innerHTML = Object.entries(S.procs || {}).map(([k, on]) => `<div><span class="dot ${on ? "ok" : ""}"></span> ${k}</div>`).join("");
-  $("services").innerHTML = Object.entries(S.services || {}).map(([k, st]) =>
-    `<div><span class="dot ${st === "active" ? "ok" : "bad"}"></span> ${k} <code>${st}</code></div>`).join("");
-  const pubs = S.cmdVelPublishers || [], h = S.host || {};
-  $("misc").innerHTML = [
-    `<div>光達安裝角 <code>${S.laserTf.yawDeg}° (${S.laserTf.source})</code></div>`,
-    `<div>SLAM 狀態 <code>${S.slam.state || "—"}</code></div>`,
-    `<div style="grid-column: span 2">/cmd_vel 的其他 publisher <code>${pubs.length ? pubs.join(", ") : "無"}</code></div>`,
-    `<div style="grid-column: span 2">Tier-1 <code>${(S.tier1Debug || "沒在跑").slice(0, 90)}</code></div>`,
-  ].join("");
-  $("hostMeta").textContent = `${h.cpus || "?"} 核 · load ${fmt(h.load1, 1)} · mem ${fmt(h.mem_pct, 0)}%`;
-}
-
 // ============================================================ 開始
 tickClock();
 setCam(camKind);
-const savedCards = JSON.parse(localStorage.getItem("gbm.cards") || '{"teleCard":true}');
-for (const id of ["camCard", "radarCard", "teleCard", "sysCard"]) setCard(id, !!savedCards[id]);
 loadSite();
 reloadStreams();
 poll();

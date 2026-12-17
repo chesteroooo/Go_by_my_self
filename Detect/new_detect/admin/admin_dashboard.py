@@ -79,6 +79,10 @@ LEGS_JSON = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 # 校園以外的路段（花創展場…）：legs.json 有登錄、plan 也已經產生的才畫。
 # 它們沒有整合座標 —— 每段一張圖、各在自己的 SLAM 座標系，所以一次只畫目前那段。
 OTHER_SITES = {"HC_": "花創"}
+# agent 的 StopWatch：送件途中停車超過 30 秒會寫這個檔（同時回報網站 robot_faults）
+ALERT_FILE = os.path.join(os.path.dirname(LEGS_JSON), "state", "alerts.json")
+STOP_ALERT_S = 30.0
+STILL_V, STILL_W = 0.05, 0.05
 STATION_LABELS = {"MAIN": "大門", "SIDE": "側門"}
 
 # base_footprint -> laser，啟動時從 TF 讀；讀不到用這組（與 aurora_viewer 相同的實測值）
@@ -103,6 +107,7 @@ S = {
     "pose": None,             # (x, y, yaw) 車中心，在目前載入的那張地圖的座標
     "pose_trail": deque(maxlen=1500),
     "grid_png": None, "grid_extent": None, "grid_seq": 0, "grid_t": 0.0, "grid_info": None,
+    "auto_stop_since": None,  # 自動行駛（底盤有收到指令、不是遙控）卻停著，從何時開始
 }
 ARRIVALS = {}               # topic -> deque of arrival times
 TOPICS = {
@@ -195,6 +200,18 @@ def on_odom(msg):
     yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
     with LOCK:
         S["odom"] = (p.x, p.y, yaw, t.linear.x, t.angular.z)
+        # 自動行駛中停車計時：底盤 1.5 s 內有收到 /cmd_vel、而且不是後台遙控在開，
+        # 車卻沒在動。遙控時是人在開，停著是人的選擇，不算。
+        now = time.time()
+        cmd = S["cmd_vel"]
+        driving = (cmd is not None and now - cmd[2] < 1.5
+                   and not getattr(TELEOP, "armed", False))
+        still = abs(t.linear.x) < STILL_V and abs(t.angular.z) < STILL_W
+        if driving and still:
+            if S["auto_stop_since"] is None:
+                S["auto_stop_since"] = now
+        else:
+            S["auto_stop_since"] = None
         trail = S["trail"]
         if not trail or math.hypot(p.x - trail[-1][0], p.y - trail[-1][1]) > 0.1:
             trail.append((p.x, p.y))
@@ -798,7 +815,30 @@ def state_json():
                         "dist": round(tier1.position.x, 2), "lat": round(tier1.position.y, 2),
                         "height": round(tier1.position.z, 2)}
     out["teleop"] = TELEOP.snapshot()
+    out["alerts"], out["autoStopS"] = collect_alerts(now)
     return out
+
+
+def collect_alerts(now):
+    """後台要顯示的異常：agent 的送件停車警報 ＋ 後台自己看到的自動行駛停車。"""
+    alerts = []
+    try:
+        with open(ALERT_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        for a in data.get("alerts") or []:
+            a = dict(a, source="agent（已回報網站）")
+            if now - float(data.get("updatedAt") or 0) > 10:
+                a["message"] = a.get("message", "") + "（agent 已停止更新，請確認 gbm-agent）"
+            alerts.append(a)
+    except (OSError, ValueError):
+        pass
+    with LOCK:
+        since = S["auto_stop_since"]
+    stopped = None if since is None else round(now - since, 1)
+    if stopped is not None and stopped >= STOP_ALERT_S and not alerts:
+        alerts.append({"type": "AUTO_STOPPED", "source": "後台",
+                       "message": "自動行駛中停車 %d 秒" % int(stopped), "stoppedForS": stopped})
+    return alerts, stopped
 
 
 class Handler(BaseHTTPRequestHandler):

@@ -48,6 +48,7 @@ from bridge_client import BridgeClient, BridgeHardware, BridgeUnavailable  # noq
 from contract import ContractError, ROUTE_CHECKSUM, ROUTE_GRAPH, ROUTE_VERSION, command_event, validate_command  # noqa: E402
 import contract as _contract  # noqa: E402
 from projection import ProgressMonotonic, build_site_projectors  # noqa: E402
+from stop_watch import StopWatch  # noqa: E402
 from telemetry import (  # noqa: E402
     OutOfOrder,
     RateLimited,
@@ -166,6 +167,10 @@ class ControlPlane:
     def post_event(self, event: dict) -> None:
         self.request("/api/v1/robot/commands/%s/events" % event["commandId"], "POST", event)
 
+    def post_fault(self, envelope: dict) -> None:
+        """robot-fault.schema.json v2 → 網站的 robot_faults（管理員看得到的異常紀錄）。"""
+        self.request("/api/v1/robot/faults", "POST", envelope)
+
     def post_telemetry(self, envelope: dict) -> None:
         """
         把 HTTP 狀態翻成 sender 認得的例外。
@@ -196,7 +201,8 @@ class TelemetryLoop:
     """
 
     def __init__(self, hardware, sender, progress: ProgressMonotonic,
-                 interval_s: float = TELEMETRY_INTERVAL_S, log=print) -> None:
+                 interval_s: float = TELEMETRY_INTERVAL_S, log=print, watcher=None) -> None:
+        self.watcher = watcher          # StopWatch：送件途中停太久就回報（可為 None）
         self.hardware = hardware
         self.sender = sender
         self.progress = progress
@@ -230,6 +236,11 @@ class TelemetryLoop:
         if leg_id and raw_progress is not None:
             physical = dict(physical,
                             legProgress=self.progress.update(leg_id, float(raw_progress), now))
+        if self.watcher is not None:
+            try:
+                self.watcher.observe(physical)
+            except Exception as error:      # 警報壞掉不該讓遙測停掉
+                self.log("[telemetry] stop watch failed: %s" % type(error).__name__)
         self.sender.publish(physical, settling=self.progress.settling(now))
         self.sender.backfill()
 
@@ -249,6 +260,7 @@ class Agent:
         self.log = log
         self.executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="robot-command")
         self.active: set = set()
+        self.running: dict = {}          # commandId -> command，給 StopWatch 判斷「送件中」
         self.lock = threading.Lock()
         self._stop = threading.Event()
 
@@ -269,6 +281,11 @@ class Agent:
 
     def next_sequence(self) -> int:
         return self.state.next_sequence()
+
+    def current_command(self):
+        """執行中的指令（同時最多一筆在動車）；沒有就 None。"""
+        with self.lock:
+            return next(iter(self.running.values()), None)
 
     # ------------------------------------------------------------ 接收
     def accept(self, raw: dict) -> None:
@@ -308,6 +325,7 @@ class Agent:
         self.state.put(command_id, {"acceptedEvent": accepted})
         with self.lock:
             self.active.add(command_id)
+            self.running[command_id] = command
         accepted_delivery = self.executor.submit(self.post_event_safely, accepted)
         self.executor.submit(self.finish, command, accepted, accepted_delivery)
 
@@ -339,6 +357,7 @@ class Agent:
         finally:
             with self.lock:
                 self.active.discard(command_id)
+                self.running.pop(command_id, None)
 
     def run(self) -> None:
         while not self._stop.is_set():
@@ -433,10 +452,13 @@ def main() -> None:
     builder = TelemetryBuilder(required["ROBOT_VEHICLE_ID"], new_boot_id(), projector=projector,
                                route_version=ROUTE_VERSION, route_checksum=ROUTE_CHECKSUM)
     sender = TelemetrySender(control_plane.post_telemetry, state, builder)
-    telemetry = TelemetryLoop(hardware, sender, ProgressMonotonic())
-    telemetry.start()
-
     agent = Agent(control_plane, hardware, state)
+    watcher = StopWatch(required["ROBOT_VEHICLE_ID"], agent.current_command,
+                        control_plane.post_fault,
+                        alert_file=Path(os.environ.get("GBM_ALERT_FILE",
+                                                       str(REPO_ROOT / "state" / "alerts.json"))))
+    telemetry = TelemetryLoop(hardware, sender, ProgressMonotonic(), watcher=watcher)
+    telemetry.start()
 
     def handle_signal(signum, _frame):
         print("[agent] signal %d received; stopping" % signum)
