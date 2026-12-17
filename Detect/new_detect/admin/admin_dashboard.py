@@ -719,7 +719,7 @@ class DecisionView:
         else:
             lin, ang = (odom[3], odom[4]) if odom else (0.0, 0.0)
             src = "里程計"
-            live = {"title": "即時監看", "sub": "未啟動避障程式", "tone": "grey"}
+            live = {"title": "", "sub": "", "tone": "grey"}     # 沒事時標題留白
         live["rows"] = [("指令來源", src),
                         ("光達", "%d 點" % len(pts) if pts is not None else "沒有資料")]
         v = odom[3] if odom else lin
@@ -754,6 +754,9 @@ class DecisionView:
                     else:
                         sn, trail = self.live_snapshot()
                         mode = "live"
+                    # 後台不畫最下面那條「判斷」原文（避障判斷已在左下資訊框與狀態欄）
+                    # 左下資訊框也不畫（狀態欄已有同樣的資訊）
+                    sn = dict(sn, dtxt="", no_info=True)
                     img = bev_view.render(sn, BEV_W, BEV_H, trail=trail)
                     with LOCK:
                         S["bev"] = img

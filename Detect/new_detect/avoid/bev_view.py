@@ -460,8 +460,6 @@ def render(sn, W=960, H=1040, trail=None):
     if live:
         dr.rectangle([W - 150, 22, W - 26, 66], fill=(60, 66, 76))
         text(dr, (W - 128, 24), "LIVE", 26, (255, 255, 255), True)
-        text(dr, (W - 150, 76), "後台即時監看", 16, (170, 176, 184))
-        text(dr, (W - 150, 98), "沒有在跑避障", 16, (170, 176, 184))
     else:
         dr.rectangle([W - 150, 22, W - 26, 66], fill=(198, 40, 40) if est else (43, 92, 171))
         text(dr, (W - 136, 24), "E-STOP" if est else "AUTO", 26, (255, 255, 255), True)
@@ -503,6 +501,8 @@ def render(sn, W=960, H=1040, trail=None):
         paste(im, 0, H - hh)
 
     # compact info panel, bottom-left just above the bottom bar
+    if sn.get("no_info"):          # admin dashboard: its status panel shows these already
+        return img
     rows[3] = ("偏離路線", "%+.2f m→%+.2f" % (sn.get("lat", 0.0), sn.get("want", 0.0)),
                rows[3][2])
     if live:                       # no route: route offset / heading mean nothing here
