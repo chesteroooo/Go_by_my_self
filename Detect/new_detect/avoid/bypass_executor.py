@@ -95,7 +95,8 @@ class Path(object):
 
     def _seg(self, s):
         s = min(max(s, 0.0), self.length)
-        i = int(np.clip(np.searchsorted(self.cum, s, side="right") - 1, 0, len(self.wp) - 2))
+        # 純量整數夾限用 min/max：np.clip 對單一值很慢，而 _seg 每個控制週期被叫好幾次
+        i = min(max(int(np.searchsorted(self.cum, s, side="right")) - 1, 0), len(self.wp) - 2)
         return i, s
 
     def point(self, s):
@@ -117,24 +118,34 @@ class Path(object):
         return np.array([t[1], -t[0]])
 
     def project(self, xy, s_lo=0.0, s_hi=None):
-        """(s, lateral_right) of the nearest point on the path within [s_lo, s_hi]."""
+        """(s, lateral_right) of the nearest point on the path within [s_lo, s_hi].
+
+        Vectorised over the segments (was a Python loop: 10 s of a 45 s sim run,
+        and it runs every control tick on the car). Same rule as before: the
+        first segment with the smallest distance wins.
+        """
         s_hi = self.length if s_hi is None else s_hi
         i0, _ = self._seg(s_lo)
         i1, _ = self._seg(s_hi)
-        best = (float("inf"), 0.0, 0.0)
-        xy = np.asarray(xy, float)
-        for i in range(i0, i1 + 1):
-            a, b = self.wp[i], self.wp[i + 1]
-            ab = b - a
-            L2 = float(ab @ ab)
-            u = 0.0 if L2 < 1e-12 else float(np.clip((xy - a) @ ab / L2, 0.0, 1.0))
-            q = a + u * ab
-            d = float(np.linalg.norm(xy - q))
-            if d < best[0]:
-                t = ab / max(math.sqrt(L2), 1e-9)
-                lat = float((xy - q) @ np.array([t[1], -t[0]]))
-                best = (d, self.cum[i] + u * math.sqrt(L2), lat)
-        return best[1], best[2]
+        if i1 < i0:                                   # 空區間：與舊版迴圈相同的回傳
+            return 0.0, 0.0
+        x, y = float(xy[0]), float(xy[1])
+        a = self.wp[i0:i1 + 1]
+        ab = self.wp[i0 + 1:i1 + 2] - a
+        abx, aby = ab[:, 0], ab[:, 1]
+        L2 = abx * abx + aby * aby
+        dx, dy = x - a[:, 0], y - a[:, 1]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            u = np.where(L2 < 1e-12, 0.0, np.clip((dx * abx + dy * aby) / L2, 0.0, 1.0))
+        # 與舊版同一個運算順序 xy - (a + u·ab)：頂點上兩段距離相等時，誰「先」贏
+        # 取決於最後一位元，順序不同會挑到另一段、橫向偏差就用了另一段的切線。
+        ex, ey = x - (a[:, 0] + u * abx), y - (a[:, 1] + u * aby)
+        d = np.sqrt(ex * ex + ey * ey)
+        k = int(np.argmin(d))
+        L = math.sqrt(float(L2[k]))
+        tx, ty = float(abx[k]) / max(L, 1e-9), float(aby[k]) / max(L, 1e-9)
+        lat = float(ex[k]) * ty - float(ey[k]) * tx
+        return self.cum[i0 + k] + float(u[k]) * L, lat
 
 
 class BypassExecutor(object):

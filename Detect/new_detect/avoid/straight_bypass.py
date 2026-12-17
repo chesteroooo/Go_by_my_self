@@ -177,24 +177,42 @@ def car_poly(pose):
     return np.array([c + a * L * f + b * W * r for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
 
 
+CAR_RADIUS_M = math.hypot(bx.CAR_LEN_M / 2, bx.HALF_W)   # car_poly 的外接圓（中心 = 位姿）
+
+
 def poly_dist(a, b):
-    """Min distance between two convex quads (0 if overlapping)."""
+    """Min distance between two convex quads (0 if overlapping).
+
+    Plain floats on purpose: the sim calls this every tick, and per-point numpy
+    (np.cross / np.clip on 2-vectors) made it 2/3 of the whole simulation time.
+    """
+    a = [(float(p[0]), float(p[1])) for p in a]
+    b = [(float(p[0]), float(p[1])) for p in b]
+
     def inside(p, q):
-        s = [np.cross(q[(i + 1) % 4] - q[i], p - q[i]) for i in range(4)]
+        s = [(q[(i + 1) % 4][0] - q[i][0]) * (p[1] - q[i][1])
+             - (q[(i + 1) % 4][1] - q[i][1]) * (p[0] - q[i][0]) for i in range(4)]
         return all(v >= 0 for v in s) or all(v <= 0 for v in s)
     if any(inside(p, b) for p in a) or any(inside(p, a) for p in b):
         return 0.0
 
     def seg_pt(p, s0, s1):
-        d = s1 - s0
-        u = np.clip((p - s0) @ d / max(d @ d, 1e-12), 0, 1)
-        return np.linalg.norm(p - (s0 + u * d))
+        dx, dy = s1[0] - s0[0], s1[1] - s0[1]
+        u = ((p[0] - s0[0]) * dx + (p[1] - s0[1]) * dy) / max(dx * dx + dy * dy, 1e-12)
+        u = min(max(u, 0.0), 1.0)
+        ex, ey = p[0] - (s0[0] + u * dx), p[1] - (s0[1] + u * dy)
+        return math.sqrt(ex * ex + ey * ey)
     best = float("inf")
     for P, Q in ((a, b), (b, a)):
         for p in P:
             for i in range(4):
                 best = min(best, seg_pt(p, Q[i], Q[(i + 1) % 4]))
     return best
+
+
+def _centre_radius(quad):
+    c = np.mean(quad, axis=0)
+    return float(c[0]), float(c[1]), float(max(np.hypot(*(np.asarray(quad) - c).T)))
 
 
 def make_snapshot(path, ex, pose, s_car, lat, v, w, phase, esc, gate, cam, kappa,
@@ -232,6 +250,7 @@ def run_sim(args):
     x, y, yaw = 0.0, args.start_lat * -1.0, math.radians(args.start_yaw)
     dt = 1.0 / RATE_HZ
     traj, min_clear, gate_stops, t = [], float("inf"), 0, 0.0
+    circles = {}                      # 障礙物不會動：外接圓算一次就好
     stuck = 0
     rng = np.random.default_rng(args.seed)
     if args.bev_dump:
@@ -309,6 +328,12 @@ def run_sim(args):
         cp = car_poly((x, y, yaw))
         for b in boxes:
             if b.height > bp.H_PASS_M:          # drive-over objects do not count
+                # 外接圓下界已經比目前最小距離大 → 這一格不可能更新最小值，跳過精算
+                if id(b) not in circles:
+                    circles[id(b)] = _centre_radius(b.corners)
+                bx_, by_, br_ = circles[id(b)]
+                if math.hypot(x - bx_, y - by_) - br_ - CAR_RADIUS_M > min_clear:
+                    continue
                 min_clear = min(min_clear, poly_dist(cp, b.corners))
         traj.append((x, y, s_car, ex.offset_at(s_car), st))
     traj_a = np.array([(p[0], p[1]) for p in traj])

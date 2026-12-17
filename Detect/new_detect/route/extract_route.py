@@ -40,9 +40,9 @@ REV_MIN_MOVE = 1.0    # 窗內位移小於此值不判定迴轉（原地擾動�
 REV_COS = -0.5        # 前後行進方向 cos < -0.5（>120°）→ 折返點
 
 
-def read_keyframes(stcm_path):
-    """走訪 .stcm 容器（16B 檔頭 + [crc,idx,size,1] 記錄），收集 keyframe 位姿。"""
-    kfs = []
+def _records(stcm_path):
+    """走訪 .stcm 容器（16B 檔頭 + [crc,idx,size,1] 記錄），回傳 metadata 以外的 payload。"""
+    out = []
     with open(stcm_path, "rb") as f:
         f.seek(16)
         while True:
@@ -51,11 +51,95 @@ def read_keyframes(stcm_path):
                 break
             _crc, idx, rsize, _one = struct.unpack("<IIII", hdr)
             payload = f.read(rsize)
-            if idx < 5:          # 前 5 筆是 metadata（檔案資訊/atlas/相機/地圖物件）
-                continue
-            obj = msgpack.unpackb(payload, raw=False, strict_map_key=False)
-            if obj.get("type") == "kf":
-                kfs.append((obj["id"], obj.get("ts", -1), *obj["Owb"][:2]))
+            if idx >= 5:         # 前 5 筆是 metadata（檔案資訊/atlas/相機/地圖物件）
+                out.append(payload)
+    return out
+
+
+def _kf_slow(payload):
+    obj = msgpack.unpackb(payload, raw=False, strict_map_key=False)
+    if obj.get("type") != "kf":
+        return None
+    return (obj["id"], obj.get("ts", -1), *obj["Owb"][:2])
+
+
+# ★ 快速路徑。車上的 msgpack 是純 Python 版（沒有 C 擴充），整筆解開一個 keyframe
+#   （~190 KB：描述子、BoW、特徵格點…）要 ~0.15 s，一張圖 ~1 分鐘，而我們只要三個值。
+#   keyframe 的欄位按字母排序寫入，三個值的 key 都緊跟在固定的鄰居後面：
+#     …NRight <int> | Owb [x y z] …  hasV <bool> | id <int> …  toErase <bool> | ts <float>
+#   用「鄰居 key + 目標 key」的位元組直接定位，只解那一個值。每張圖抽樣用完整解碼
+#   對答案，對不上（韌體換了欄位）就整張退回慢速路徑 —— 快只是快，結果必須一樣。
+_KF_TYPE = b"\xa4type\xa2kf"
+_MP_TYPE = b"\xa4type\xa2mp"
+_PATTERNS = {
+    "Owb": (b"\xa6NRight", b"\xa3Owb"),
+    "id": (b"\xa4hasV", b"\xa2id"),
+    "ts": (b"\xa7toErase", b"\xa2ts"),
+}
+
+
+def _value_after(payload, neighbour, key):
+    """找到 `neighbour <一個 bool/int 值> key`，解出 key 後面的那一個值。"""
+    start = 0
+    while True:
+        at = payload.find(neighbour, start)
+        if at < 0:
+            return None
+        unpacker = msgpack.Unpacker(raw=False, strict_map_key=False)
+        unpacker.feed(payload[at + len(neighbour):at + len(neighbour) + 64])
+        try:
+            unpacker.skip()                           # 鄰居 key 的值
+            rest = payload[at + len(neighbour) + unpacker.tell():]
+        except Exception:
+            rest = b""
+        if rest.startswith(key):
+            unpacker = msgpack.Unpacker(raw=False, strict_map_key=False)
+            unpacker.feed(rest[len(key):len(key) + 64])
+            try:
+                return unpacker.unpack()
+            except Exception:
+                return None
+        start = at + 1
+
+
+def _kf_fast(payload):
+    if _MP_TYPE in payload:
+        if len(payload) > 4096:      # mp 記錄只有幾百 bytes；大的就別猜，完整解
+            return _kf_slow(payload)
+        return None
+    if _KF_TYPE not in payload:
+        raise ValueError("unknown record type")
+    owb = _value_after(payload, *_PATTERNS["Owb"])
+    kid = _value_after(payload, *_PATTERNS["id"])
+    ts = _value_after(payload, *_PATTERNS["ts"])
+    if not (isinstance(owb, list) and len(owb) >= 2 and isinstance(kid, int)
+            and isinstance(ts, (int, float))):
+        raise ValueError("pattern not found")
+    return (kid, ts, owb[0], owb[1])
+
+
+def read_keyframes(stcm_path, fast=True):
+    """收集 keyframe 位姿：(ids, ts, pts)。fast=False 強制完整解碼（舊行為）。"""
+    payloads = _records(stcm_path)
+    kfs = None
+    if fast:
+        try:
+            kfs = [r for r in map(_kf_fast, payloads) if r is not None]
+            # 抽樣核對：頭、尾、中間各幾筆 keyframe 用完整解碼比對
+            kf_payloads = [p for p in payloads if _KF_TYPE in p and (_MP_TYPE not in p or len(p) > 4096)]
+            n = len(kf_payloads)
+            picks = sorted({0, n - 1, n // 4, n // 2, 3 * n // 4} if n else set())
+            for i in picks:
+                if _kf_slow(kf_payloads[i]) != _kf_fast(kf_payloads[i]):
+                    raise ValueError("sample %d mismatch" % i)
+            # mp 記錄被直接跳過；確認沒有別種記錄被誤判
+            if any(_KF_TYPE not in p and _MP_TYPE not in p for p in payloads):
+                raise ValueError("unknown record type")
+        except ValueError as error:
+            print("（快速讀取不適用：%s —— 改用完整解碼，會慢很多）" % error, file=sys.stderr)
+            kfs = None
+    if kfs is None:
+        kfs = [r for r in map(_kf_slow, payloads) if r is not None]
     kfs.sort()
     ids = np.array([k[0] for k in kfs])
     ts = np.array([k[1] for k in kfs], float)
