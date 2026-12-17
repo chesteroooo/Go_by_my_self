@@ -253,8 +253,13 @@ class TelemetryLoop:
 
 
 class Agent:
-    def __init__(self, control_plane: ControlPlane, hardware, state: DurableState, log=print) -> None:
+    def __init__(self, control_plane: ControlPlane, hardware, state: DurableState, log=print,
+                 leave_types=frozenset()) -> None:
         self.control_plane = control_plane
+        # 交給別的 client 處理的指令類型：不接、不拒絕，連 ledger 都不碰。
+        # 置物艙電鎖由 ESP32 用自己的身分直連網站（COMPARTMENT_LOCK=esp32），
+        # 這裡若照舊回 rejected，會搶在 ESP32 之前把開鎖指令判死。
+        self.leave_types = frozenset(leave_types)
         self.hardware = hardware
         self.state = state
         self.log = log
@@ -365,6 +370,8 @@ class Agent:
                 for command in self.control_plane.commands():
                     if self._stop.is_set():
                         break
+                    if isinstance(command, dict) and command.get("type") in self.leave_types:
+                        continue
                     self.accept(command)
             except (urllib.error.URLError, TimeoutError):
                 pass
@@ -452,7 +459,10 @@ def main() -> None:
     builder = TelemetryBuilder(required["ROBOT_VEHICLE_ID"], new_boot_id(), projector=projector,
                                route_version=ROUTE_VERSION, route_checksum=ROUTE_CHECKSUM)
     sender = TelemetrySender(control_plane.post_telemetry, state, builder)
-    agent = Agent(control_plane, hardware, state)
+    leave = {"OPEN_COMPARTMENT"} if os.environ.get("COMPARTMENT_LOCK", "") == "esp32" else set()
+    if leave:
+        print("[agent] OPEN_COMPARTMENT is left to the ESP32 compartment lock (COMPARTMENT_LOCK=esp32)")
+    agent = Agent(control_plane, hardware, state, leave_types=leave)
     watcher = StopWatch(required["ROBOT_VEHICLE_ID"], agent.current_command,
                         control_plane.post_fault,
                         alert_file=Path(os.environ.get("GBM_ALERT_FILE",

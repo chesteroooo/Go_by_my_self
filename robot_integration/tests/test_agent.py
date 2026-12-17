@@ -14,6 +14,7 @@ import sys
 import time
 import tempfile
 import unittest
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -320,6 +321,50 @@ class Shutdown(unittest.TestCase):
         agent.shutdown()
         self.assertGreaterEqual(plane.polls, 2,
                                 "the loop must keep polling after an unexpected error")
+
+    def _open_compartment(self):
+        """寄件人路徑插入的 OPEN_COMPARTMENT（網站 execute_delivery_intent_unlocked 的形狀）。"""
+        command = fresh(CANCEL, commandId=str(uuid.uuid4()), correlationId=str(uuid.uuid4()),
+                        idempotencyKey="open-%s" % uuid.uuid4().hex[:12],
+                        type="OPEN_COMPARTMENT", payload={"actor": "sender"},
+                        preconditions={"allowedVehicleStates": ["at_stop"]})
+        command["target"] = {"kind": "delivery", "id": str(uuid.uuid4())}
+        return command
+
+    def _run_until_polled(self, agent, plane, events=0):
+        import threading
+        threading.Thread(target=agent.run, daemon=True).start()
+        deadline = time.time() + 6.0
+        while time.time() < deadline and (plane.polls < 2 or len(plane.events) < events):
+            time.sleep(0.05)
+        agent.stop()
+        agent.shutdown()
+
+    def test_open_compartment_is_left_alone_when_the_esp32_lock_owns_it(self):
+        """COMPARTMENT_LOCK=esp32：開鎖指令交給 ESP32，agent 不得回任何事件。"""
+        plane = FakeControlPlane()
+        hardware = FakeHardware()
+        state = DurableState(self.state_path)
+        agent = Agent(plane, hardware, state, log=lambda *a: None,
+                      leave_types={"OPEN_COMPARTMENT"})
+        opener, dispatch = self._open_compartment(), fresh(DISPATCH)
+        plane.queued = [opener, dispatch]
+        self._run_until_polled(agent, plane, events=2)
+        about = {e["commandId"] for e in plane.events}
+        self.assertNotIn(opener["commandId"], about, "the ESP32's command must get no event from the agent")
+        self.assertNotIn(opener["commandId"], hardware.calls)
+        self.assertIsNone(state.get(opener["commandId"]), "nor a ledger entry")
+        self.assertIn(dispatch["commandId"], about, "other commands are still handled")
+
+    def test_open_compartment_is_still_rejected_without_a_lock(self):
+        """沒有設 COMPARTMENT_LOCK 時行為不變：車上沒有艙門，誠實地拒絕。"""
+        plane = FakeControlPlane()
+        agent, _, _ = make_agent(control_plane=plane, state_path=self.state_path)
+        opener = self._open_compartment()
+        plane.queued = [opener]
+        self._run_until_polled(agent, plane, events=1)
+        mine = [e for e in plane.events if e["commandId"] == opener["commandId"]]
+        self.assertTrue(mine, "without the ESP32 the agent answers the command")
 
     def test_shutdown_releases_the_executor_threads(self):
         import threading
