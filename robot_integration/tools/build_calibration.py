@@ -87,7 +87,11 @@ def build() -> dict:
         return spans
 
     taught = json.loads((REPO_ROOT / "legs.json").read_text(encoding="utf-8"))["legs"]
-    legs = {leg_id: {"segments": leg_spans(*leg_id.split("_"))} for leg_id in taught}
+    # legs.json 也列了花創展場的路段（HC_MAIN_SIDE…），它們有自己的
+    # calibration.huachuang.json；這裡只算校園 A–D 之間的八段。
+    campus = [leg_id for leg_id in taught
+              if len(leg_id.split("_")) == 2 and all(s in order for s in leg_id.split("_"))]
+    legs = {leg_id: {"segments": leg_spans(*leg_id.split("_"))} for leg_id in campus}
 
     return {
         "_comment": [

@@ -406,7 +406,9 @@ class PoseTrustIsSeparateFromStopping(unittest.TestCase):
     def test_an_operator_cancel_does_not_declare_the_pose_untrustworthy(self):
         ros = FakeRos(speed=0.0)
         called = []
-        follower, _ = build(ros, pursuit=FakePursuit(steps_to_goal=500),
+        # FakeRos.sleep 只推進虛擬時間、不真的等，500 步幾毫秒就跑完，
+        # 快的機器上 leg 會在 request_cancel 之前就「到達」。讓它永遠到不了。
+        follower, _ = build(ros, pursuit=FakePursuit(steps_to_goal=10 ** 9),
                             on_pose_untrusted=lambda: called.append(True))
         follower.start_leg("A_D")
         self.assertTrue(wait_for_commands(ros, count=3))

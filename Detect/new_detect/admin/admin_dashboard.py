@@ -268,9 +268,10 @@ def on_map(msg):
         if w * h == 0 or len(data) != w * h:
             return
         grid = data.reshape(h, w)
-        img = np.full((h, w, 4), 0, np.uint8)            # 未知 = 透明，路線圖看得到
-        img[grid == 0] = (236, 236, 236, 150)              # 可走 = 淡白
-        img[grid > 0] = (30, 30, 30, 235)                  # 占據 = 深色
+        # 深色導航地圖的配色（BGRA）：未知 = 透明，路線圖看得到
+        img = np.full((h, w, 4), 0, np.uint8)
+        img[grid == 0] = (66, 60, 56, 210)                 # 可走 = 比底色亮一階
+        img[grid > 0] = (205, 196, 188, 255)               # 占據 = 淺灰的牆
         img = cv2.flip(img, 0)                             # ROS 原點在左下 → 影像左上
         scale = min(1.0, float(MAP_MAX_PX) / max(w, h))
         if scale < 1.0:
